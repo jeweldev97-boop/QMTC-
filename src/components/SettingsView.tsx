@@ -100,7 +100,8 @@ function resizeImageToDataUrl(
   file: File,
   maxDimension: number,
   callback: (dataUrl: string) => void,
-  onError: () => void
+  onError: () => void,
+  maxChars = 180000
 ) {
   const reader = new FileReader();
   reader.onload = () => {
@@ -114,8 +115,13 @@ function resizeImageToDataUrl(
       if (!ctx) return onError();
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       let dataUrl = canvas.toDataURL('image/png');
-      if (dataUrl.length > 220000) {
-        dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+      if (dataUrl.length > maxChars) {
+        const qualities = [0.85, 0.72, 0.58, 0.44];
+        for (const q of qualities) {
+          const jpg = canvas.toDataURL('image/jpeg', q);
+          dataUrl = jpg;
+          if (jpg.length <= maxChars) break;
+        }
       }
       callback(dataUrl);
     };
@@ -536,7 +542,7 @@ export function SettingsView({
     if (!file) return;
     resizeImageToDataUrl(
       file,
-      260,
+      240,
       async (dataUrl) => {
         const next = sigList.map((s) =>
           s.id === id ? { ...s, signature: dataUrl } : s
@@ -545,7 +551,8 @@ export function SettingsView({
         await onSaveSignatories(next);
         setSigMsg('Signature saved.');
       },
-      () => setSigMsg('Unable to read image.')
+      () => setSigMsg('Unable to read image.'),
+      80000
     );
     e.target.value = '';
   };
@@ -586,14 +593,15 @@ export function SettingsView({
     if (!file) return;
     resizeImageToDataUrl(
       file,
-      260,
+      240,
       async (dataUrl) => {
         const next = { ...rightSig, signature: dataUrl };
         setRightSig(next);
         await onSaveRightSignatory(next);
         setSigMsg('Right signature saved.');
       },
-      () => setSigMsg('Unable to read image.')
+      () => setSigMsg('Unable to read image.'),
+      110000
     );
     e.target.value = '';
   };

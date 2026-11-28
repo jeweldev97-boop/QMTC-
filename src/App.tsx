@@ -15,6 +15,14 @@ import { useAuth } from './contexts/AuthContext';
 import { DEFAULT_CALC_CONFIG, buildHeatsFromDays } from './data/standards';
 import { createSampleDayEntries } from './lib/excel';
 import {
+  saveCloudBranding,
+  saveCloudPlantSettings,
+  saveCloudSharedWorkspaceSettings,
+  subscribePlantSettings,
+  subscribePublicBranding,
+  subscribeSharedWorkspaceSettings,
+} from './lib/firebase';
+import {
   DEFAULT_ADMIN_LOCK,
   DEFAULT_APP_BRANDING,
   DEFAULT_LETTERHEAD,
@@ -88,6 +96,49 @@ function readInitialPage(): NavPage {
     return hash;
   }
   return 'home';
+}
+
+function isCustomizedBranding(b: AppBranding): boolean {
+  return (
+    b.appName !== DEFAULT_APP_BRANDING.appName ||
+    b.appSubtitle !== DEFAULT_APP_BRANDING.appSubtitle ||
+    b.appLogo !== DEFAULT_APP_BRANDING.appLogo ||
+    b.appLogoDark !== DEFAULT_APP_BRANDING.appLogoDark ||
+    b.showHeaderLogo !== DEFAULT_APP_BRANDING.showHeaderLogo ||
+    b.showHeaderName !== DEFAULT_APP_BRANDING.showHeaderName ||
+    b.heroTitleEn !== DEFAULT_APP_BRANDING.heroTitleEn ||
+    b.heroTitleBn !== DEFAULT_APP_BRANDING.heroTitleBn ||
+    b.heroBgImage !== DEFAULT_APP_BRANDING.heroBgImage ||
+    b.showHeroBg !== DEFAULT_APP_BRANDING.showHeroBg
+  );
+}
+
+function isCustomizedShared(
+  cfg: CalcConfig,
+  aiEnabled: boolean,
+  plants: PlantsConfig,
+  lock: AdminLockConfig
+): boolean {
+  return (
+    JSON.stringify(cfg) !== JSON.stringify(DEFAULT_CALC_CONFIG) ||
+    aiEnabled !== true ||
+    JSON.stringify(plants) !== JSON.stringify(DEFAULT_PLANTS_CONFIG) ||
+    Boolean(lock.enabled && lock.pinHash)
+  );
+}
+
+function isCustomizedPlant(
+  lh: Letterhead,
+  sigs: Signatory[],
+  rSig: RightSignatory,
+  cutoff: string
+): boolean {
+  return (
+    JSON.stringify(lh) !== JSON.stringify(DEFAULT_LETTERHEAD) ||
+    JSON.stringify(sigs) !== JSON.stringify(DEFAULT_SIGNATORIES) ||
+    JSON.stringify(rSig) !== JSON.stringify(DEFAULT_RIGHT_SIGNATORY) ||
+    cutoff.trim() !== ''
+  );
 }
 
 export default function App() {
@@ -379,6 +430,36 @@ export default function App() {
     await loadPlantSliceFromStorage(resolvedPlant, resolvedRefPlant);
   }, [loadPlantSliceFromStorage]);
 
+  const isAdminRef = useRef(isAdmin);
+  isAdminRef.current = isAdmin;
+  const effectivePlantRef = useRef(effectivePlant);
+  effectivePlantRef.current = effectivePlant;
+  const activePlantRef = useRef(activePlant);
+  activePlantRef.current = activePlant;
+  const calcConfigRef = useRef(calcConfig);
+  calcConfigRef.current = calcConfig;
+  const aiVisionRef = useRef(aiVisionEnabled);
+  aiVisionRef.current = aiVisionEnabled;
+  const plantsConfigRef = useRef(plantsConfig);
+  plantsConfigRef.current = plantsConfig;
+  const adminLockRef = useRef(adminLock);
+  adminLockRef.current = adminLock;
+  const letterheadRef = useRef(letterhead);
+  letterheadRef.current = letterhead;
+  const signatoriesRef = useRef(signatories);
+  signatoriesRef.current = signatories;
+  const rightSignatoryRef = useRef(rightSignatory);
+  rightSignatoryRef.current = rightSignatory;
+  const retentionCutoffRef = useRef(retentionCutoff);
+  retentionCutoffRef.current = retentionCutoff;
+
+  const cloudBrandingStatusRef = useRef<'unknown' | 'missing' | 'exists'>('unknown');
+  const cloudSharedStatusRef = useRef<'unknown' | 'missing' | 'exists'>('unknown');
+  const cloudPlantStatusRef = useRef<Record<PlantId, 'unknown' | 'missing' | 'exists'>>({
+    plant1: 'unknown',
+    plant2: 'unknown',
+  });
+
   useEffect(() => {
     let active = true;
     (async () => {
@@ -392,6 +473,160 @@ export default function App() {
       active = false;
     };
   }, [reloadAllFromStorage]);
+
+  // 1. Public Visual Branding Sync (/appSettings/branding) — runs even on Login screen
+  useEffect(() => {
+    const unsub = subscribePublicBranding(
+      (cloudBranding) => {
+        if (cloudBranding) {
+          cloudBrandingStatusRef.current = 'exists';
+          setAppBranding(cloudBranding);
+          void saveAppBranding(cloudBranding);
+        } else {
+          cloudBrandingStatusRef.current = 'missing';
+        }
+      },
+      (err) => {
+        console.error('Public branding sync error:', err);
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  // Auto-seed branding to Firestore when Admin signs in on a device that already customized branding
+  useEffect(() => {
+    if (
+      !loading &&
+      isAdmin &&
+      cloudBrandingStatusRef.current === 'missing' &&
+      isCustomizedBranding(appBranding)
+    ) {
+      cloudBrandingStatusRef.current = 'exists';
+      void saveCloudBranding(appBranding).catch((err) => {
+        console.error('Failed to auto-seed cloud branding:', err);
+      });
+    }
+  }, [loading, isAdmin, appBranding]);
+
+  // 2. Global Workspace Settings Sync (/appSettings/shared) — authorized users
+  useEffect(() => {
+    if (authStatus !== 'authorized') return;
+    const unsub = subscribeSharedWorkspaceSettings(
+      (cloudShared) => {
+        if (cloudShared) {
+          cloudSharedStatusRef.current = 'exists';
+          setCalcConfig(cloudShared.calcConfig);
+          setAiVisionEnabled(cloudShared.aiVisionEnabled);
+          setPlantsConfig(cloudShared.plantsConfig);
+          setAdminLock(cloudShared.adminLock);
+          void Promise.all([
+            saveCalcConfig(cloudShared.calcConfig),
+            saveAiVisionEnabled(cloudShared.aiVisionEnabled),
+            savePlantsConfig(cloudShared.plantsConfig),
+            saveAdminLock(cloudShared.adminLock),
+          ]);
+          if (!cloudShared.plantsConfig.plant2Enabled && activePlantRef.current !== 'plant1') {
+            localStorage.setItem('mtc_active_plant', 'plant1');
+            setActivePlant('plant1');
+            void loadPlantSliceFromStorage('plant1', 'plant1');
+          }
+        } else {
+          cloudSharedStatusRef.current = 'missing';
+        }
+      },
+      (err) => {
+        console.error('Shared workspace settings sync error:', err);
+      }
+    );
+    return () => unsub();
+  }, [authStatus, loadPlantSliceFromStorage]);
+
+  // Auto-seed shared workspace settings if Admin has local customizations & cloud doc is missing
+  useEffect(() => {
+    if (
+      !loading &&
+      authStatus === 'authorized' &&
+      isAdmin &&
+      cloudSharedStatusRef.current === 'missing' &&
+      isCustomizedShared(calcConfig, aiVisionEnabled, plantsConfig, adminLock)
+    ) {
+      cloudSharedStatusRef.current = 'exists';
+      void saveCloudSharedWorkspaceSettings({
+        calcConfig,
+        aiVisionEnabled,
+        plantsConfig,
+        adminLock,
+      }).catch((err) => {
+        console.error('Failed to auto-seed shared settings:', err);
+      });
+    }
+  }, [loading, authStatus, isAdmin, calcConfig, aiVisionEnabled, plantsConfig, adminLock]);
+
+  // 3. Plant-Scoped Settings Sync (/appSettings/plant1 | /appSettings/plant2)
+  useEffect(() => {
+    if (authStatus !== 'authorized') return;
+    const subscribedPlant = effectivePlant;
+    const unsub = subscribePlantSettings(
+      subscribedPlant,
+      (cloudPlant) => {
+        if (subscribedPlant !== effectivePlantRef.current) return;
+        if (cloudPlant) {
+          cloudPlantStatusRef.current[subscribedPlant] = 'exists';
+          setLetterhead(cloudPlant.letterhead);
+          setSignatories(cloudPlant.signatories);
+          setRightSignatory(cloudPlant.rightSignatory);
+          setRetentionCutoff(cloudPlant.retentionCutoff);
+          void Promise.all([
+            saveLetterhead(cloudPlant.letterhead, subscribedPlant),
+            saveSignatories(cloudPlant.signatories, subscribedPlant),
+            saveRightSignatory(cloudPlant.rightSignatory, subscribedPlant),
+            cloudPlant.retentionCutoff
+              ? saveRetentionCutoff(
+                  { cutoff: cloudPlant.retentionCutoff, at: Date.now(), by: 'Cloud Sync' },
+                  subscribedPlant
+                )
+              : clearRetentionCutoff(subscribedPlant),
+          ]);
+        } else {
+          cloudPlantStatusRef.current[subscribedPlant] = 'missing';
+        }
+      },
+      (err) => {
+        console.error(`Plant settings (${subscribedPlant}) sync error:`, err);
+      }
+    );
+    return () => unsub();
+  }, [authStatus, effectivePlant]);
+
+  // Auto-seed plant-scoped settings if Admin has local customizations & cloud doc is missing
+  useEffect(() => {
+    if (
+      !loading &&
+      authStatus === 'authorized' &&
+      isAdmin &&
+      cloudPlantStatusRef.current[effectivePlant] === 'missing' &&
+      isCustomizedPlant(letterhead, signatories, rightSignatory, retentionCutoff)
+    ) {
+      cloudPlantStatusRef.current[effectivePlant] = 'exists';
+      void saveCloudPlantSettings(effectivePlant, {
+        letterhead,
+        signatories,
+        rightSignatory,
+        retentionCutoff,
+      }).catch((err) => {
+        console.error(`Failed to auto-seed ${effectivePlant} settings:`, err);
+      });
+    }
+  }, [
+    loading,
+    authStatus,
+    isAdmin,
+    effectivePlant,
+    letterhead,
+    signatories,
+    rightSignatory,
+    retentionCutoff,
+  ]);
 
   const { heats, diameters, latestDate } = useMemo(
     () => buildHeatsFromDays(daysMap),
@@ -612,6 +847,14 @@ export default function App() {
       );
 
       setRetentionCutoff(nextCutoff);
+      if (isAdminRef.current) {
+        await saveCloudPlantSettings(effectivePlant, {
+          letterhead: letterheadRef.current,
+          signatories: signatoriesRef.current,
+          rightSignatory: rightSignatoryRef.current,
+          retentionCutoff: nextCutoff,
+        });
+      }
       setDaysMap((prev) => {
         const next = new Map(prev);
         for (const k of keysToDelete) next.delete(k);
@@ -639,12 +882,28 @@ export default function App() {
   const handleClearRetention = useCallback(async () => {
     await clearRetentionCutoff(effectivePlant);
     setRetentionCutoff('');
+    if (isAdminRef.current) {
+      await saveCloudPlantSettings(effectivePlant, {
+        letterhead: letterheadRef.current,
+        signatories: signatoriesRef.current,
+        rightSignatory: rightSignatoryRef.current,
+        retentionCutoff: '',
+      });
+    }
   }, [effectivePlant]);
 
   const handleSaveLetterhead = useCallback(
     async (lh: Letterhead) => {
       await saveLetterhead(lh, effectivePlant);
       setLetterhead(lh);
+      if (isAdminRef.current) {
+        await saveCloudPlantSettings(effectivePlant, {
+          letterhead: lh,
+          signatories: signatoriesRef.current,
+          rightSignatory: rightSignatoryRef.current,
+          retentionCutoff: retentionCutoffRef.current,
+        });
+      }
     },
     [effectivePlant]
   );
@@ -653,6 +912,14 @@ export default function App() {
     async (list: Signatory[]) => {
       await saveSignatories(list, effectivePlant);
       setSignatories(list);
+      if (isAdminRef.current) {
+        await saveCloudPlantSettings(effectivePlant, {
+          letterhead: letterheadRef.current,
+          signatories: list,
+          rightSignatory: rightSignatoryRef.current,
+          retentionCutoff: retentionCutoffRef.current,
+        });
+      }
     },
     [effectivePlant]
   );
@@ -661,6 +928,14 @@ export default function App() {
     async (sig: RightSignatory) => {
       await saveRightSignatory(sig, effectivePlant);
       setRightSignatory(sig);
+      if (isAdminRef.current) {
+        await saveCloudPlantSettings(effectivePlant, {
+          letterhead: letterheadRef.current,
+          signatories: signatoriesRef.current,
+          rightSignatory: sig,
+          retentionCutoff: retentionCutoffRef.current,
+        });
+      }
     },
     [effectivePlant]
   );
@@ -686,6 +961,14 @@ export default function App() {
     async (nextCfg: PlantsConfig) => {
       await savePlantsConfig(nextCfg);
       setPlantsConfig(nextCfg);
+      if (isAdminRef.current) {
+        await saveCloudSharedWorkspaceSettings({
+          calcConfig: calcConfigRef.current,
+          aiVisionEnabled: aiVisionRef.current,
+          plantsConfig: nextCfg,
+          adminLock: adminLockRef.current,
+        });
+      }
       if (!nextCfg.plant2Enabled && activePlant !== 'plant1') {
         localStorage.setItem('mtc_active_plant', 'plant1');
         setActivePlant('plant1');
@@ -709,16 +992,35 @@ export default function App() {
   const handleSaveCalcConfig = useCallback(async (cfg: CalcConfig) => {
     await saveCalcConfig(cfg);
     setCalcConfig(cfg);
+    if (isAdminRef.current) {
+      await saveCloudSharedWorkspaceSettings({
+        calcConfig: cfg,
+        aiVisionEnabled: aiVisionRef.current,
+        plantsConfig: plantsConfigRef.current,
+        adminLock: adminLockRef.current,
+      });
+    }
   }, []);
 
   const handleToggleAiVision = useCallback(async (enabled: boolean) => {
     await saveAiVisionEnabled(enabled);
     setAiVisionEnabled(enabled);
+    if (isAdminRef.current) {
+      await saveCloudSharedWorkspaceSettings({
+        calcConfig: calcConfigRef.current,
+        aiVisionEnabled: enabled,
+        plantsConfig: plantsConfigRef.current,
+        adminLock: adminLockRef.current,
+      });
+    }
   }, []);
 
   const handleSaveAppBranding = useCallback(async (branding: AppBranding) => {
     await saveAppBranding(branding);
     setAppBranding(branding);
+    if (isAdminRef.current) {
+      await saveCloudBranding(branding);
+    }
   }, []);
 
   const handleSaveAdminLock = useCallback(async (lockCfg: AdminLockConfig) => {
@@ -726,6 +1028,14 @@ export default function App() {
     setAdminLock(lockCfg);
     if (!lockCfg.enabled) {
       setAdminUnlocked(false);
+    }
+    if (isAdminRef.current) {
+      await saveCloudSharedWorkspaceSettings({
+        calcConfig: calcConfigRef.current,
+        aiVisionEnabled: aiVisionRef.current,
+        plantsConfig: plantsConfigRef.current,
+        adminLock: lockCfg,
+      });
     }
   }, []);
 
@@ -746,6 +1056,58 @@ export default function App() {
     setSelectedHeats(new Set());
     setSelectedHeatDias(new Map());
     await reloadAllFromStorage();
+    if (isAdminRef.current) {
+      const [
+        branding,
+        cfg,
+        aiEnabled,
+        plantsCfg,
+        lockCfg,
+        p1Lh,
+        p1Sigs,
+        p1RSig,
+        p1Cutoff,
+        p2Lh,
+        p2Sigs,
+        p2RSig,
+        p2Cutoff,
+      ] = await Promise.all([
+        loadAppBranding(),
+        loadCalcConfig(),
+        loadAiVisionEnabled(),
+        loadPlantsConfig(),
+        loadAdminLock(),
+        loadLetterhead('plant1'),
+        loadSignatories('plant1'),
+        loadRightSignatory('plant1'),
+        loadRetentionCutoff('plant1'),
+        loadLetterhead('plant2'),
+        loadSignatories('plant2'),
+        loadRightSignatory('plant2'),
+        loadRetentionCutoff('plant2'),
+      ]);
+      await Promise.all([
+        saveCloudBranding(branding),
+        saveCloudSharedWorkspaceSettings({
+          calcConfig: cfg,
+          aiVisionEnabled: aiEnabled,
+          plantsConfig: plantsCfg,
+          adminLock: lockCfg,
+        }),
+        saveCloudPlantSettings('plant1', {
+          letterhead: p1Lh,
+          signatories: p1Sigs,
+          rightSignatory: p1RSig,
+          retentionCutoff: p1Cutoff,
+        }),
+        saveCloudPlantSettings('plant2', {
+          letterhead: p2Lh,
+          signatories: p2Sigs,
+          rightSignatory: p2RSig,
+          retentionCutoff: p2Cutoff,
+        }),
+      ]);
+    }
   }, [reloadAllFromStorage]);
 
   const headerBrandName = appBranding.appName.trim() || 'GPH Ispat QC';

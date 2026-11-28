@@ -99,6 +99,134 @@
         }
       },
       "required": ["email", "uid", "displayName", "status", "requestedAt", "updatedAt"]
+    },
+    "AppBrandingSettings": {
+      "title": "AppBrandingSettings",
+      "description": "Non-PII visual branding metadata synced across devices (publicly readable on login screen; Admin-write only).",
+      "type": "object",
+      "properties": {
+        "appName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "appSubtitle": { "type": "string", "maxLength": 160 },
+        "appLogo": { "type": "string", "maxLength": 260000 },
+        "appLogoDark": { "type": "string", "maxLength": 260000 },
+        "showHeaderLogo": { "type": "boolean" },
+        "showHeaderName": { "type": "boolean" },
+        "heroTitleEn": { "type": "string", "maxLength": 160 },
+        "heroTitleBn": { "type": "string", "maxLength": 160 },
+        "heroBgImage": { "type": "string", "maxLength": 280000 },
+        "showHeroBg": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "appName",
+        "appSubtitle",
+        "appLogo",
+        "appLogoDark",
+        "showHeaderLogo",
+        "showHeaderName",
+        "heroTitleEn",
+        "heroTitleBn",
+        "heroBgImage",
+        "showHeroBg",
+        "updatedAt"
+      ]
+    },
+    "SharedWorkspaceSettings": {
+      "title": "SharedWorkspaceSettings",
+      "description": "Global QC workspace settings synced across PC and Mobile devices for active authorized users (Admin-write only).",
+      "type": "object",
+      "properties": {
+        "calcConfig": {
+          "type": "object",
+          "properties": {
+            "autoCalculate": { "type": "boolean" },
+            "actualDiaFactor": { "type": "number" },
+            "piConstant": { "type": "number" },
+            "loadDivisor": { "type": "number" },
+            "agtFallbackMode": { "type": "string", "enum": ["off", "auto_range"] },
+            "agtGradeRanges": {
+              "type": "object",
+              "description": "Per-grade min/max Agt fallback range map."
+            }
+          },
+          "required": [
+            "autoCalculate",
+            "actualDiaFactor",
+            "piConstant",
+            "loadDivisor",
+            "agtFallbackMode",
+            "agtGradeRanges"
+          ]
+        },
+        "aiVisionEnabled": { "type": "boolean" },
+        "plantsConfig": {
+          "type": "object",
+          "properties": {
+            "plant2Enabled": { "type": "boolean" },
+            "refMode": { "type": "string", "enum": ["separate", "shared"] },
+            "plant1": { "type": "object" },
+            "plant2": { "type": "object" }
+          },
+          "required": ["plant2Enabled", "refMode", "plant1", "plant2"]
+        },
+        "adminLock": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "pinHash": { "type": "string", "maxLength": 128 }
+          },
+          "required": ["enabled", "pinHash"]
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["calcConfig", "aiVisionEnabled", "plantsConfig", "adminLock", "updatedAt"]
+    },
+    "PlantSettings": {
+      "title": "PlantSettings",
+      "description": "Plant-scoped letterhead, signatories, right signatory, and retention cutoff synced across devices (Admin-write only).",
+      "type": "object",
+      "properties": {
+        "letterhead": {
+          "type": "object",
+          "properties": {
+            "name": { "type": "string", "maxLength": 160 },
+            "addr": { "type": "string", "maxLength": 300 },
+            "contact": { "type": "string", "maxLength": 200 },
+            "section": { "type": "string", "maxLength": 160 },
+            "centerStamp": { "type": "string", "maxLength": 400 },
+            "manufacturingRoute": { "type": "string", "maxLength": 200 },
+            "footer": { "type": "string", "maxLength": 300 },
+            "logo": { "type": "string", "maxLength": 260000 }
+          },
+          "required": [
+            "name",
+            "addr",
+            "contact",
+            "section",
+            "centerStamp",
+            "manufacturingRoute",
+            "footer",
+            "logo"
+          ]
+        },
+        "signatories": {
+          "type": "array",
+          "description": "Ordered list of QC prepared-by signatories (max 20)."
+        },
+        "rightSignatory": {
+          "type": "object",
+          "properties": {
+            "name": { "type": "string", "maxLength": 120 },
+            "title": { "type": "string", "maxLength": 120 },
+            "company": { "type": "string", "maxLength": 160 },
+            "signature": { "type": "string", "maxLength": 160000 }
+          },
+          "required": ["name", "title", "company", "signature"]
+        },
+        "retentionCutoff": { "type": "string", "maxLength": 20 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["letterhead", "signatories", "rightSignatory", "retentionCutoff", "updatedAt"]
     }
   },
   "firestore": {
@@ -113,6 +241,24 @@
         "$ref": "#/entities/AccessRequest"
       },
       "description": "Requests submitted by unapproved verified users asking an Admin for access."
+    },
+    "/appSettings/branding": {
+      "schema": {
+        "$ref": "#/entities/AppBrandingSettings"
+      },
+      "description": "Public visual branding & logo synced to all devices (login + header + home hero)."
+    },
+    "/appSettings/shared": {
+      "schema": {
+        "$ref": "#/entities/SharedWorkspaceSettings"
+      },
+      "description": "Authorized-user workspace settings (formulas, Agt policy, AI Vision, plants, admin lock)."
+    },
+    "/appSettings/{plantId}": {
+      "schema": {
+        "$ref": "#/entities/PlantSettings"
+      },
+      "description": "Plant-scoped letterhead, signatories, and retention settings for plant1 and plant2."
     }
   }
 }

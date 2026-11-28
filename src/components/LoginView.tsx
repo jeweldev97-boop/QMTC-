@@ -2,7 +2,10 @@ import { useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -19,6 +22,7 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { PWAInstallButton } from './PWAInstallButton';
 import type { AppBranding, Language } from '../types/mtc';
 
@@ -67,6 +71,20 @@ export function LoginView({
   const [requestSentMsg, setRequestSentMsg] = useState('');
   const [verifyFeedback, setVerifyFeedback] = useState('');
   const [resetSentMsg, setResetSentMsg] = useState('');
+  const [copiedHost, setCopiedHost] = useState(false);
+
+  const currentHost =
+    typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '';
+  const isUnauthorizedDomainError = authError.includes('unauthorized-domain');
+  const authorizedDomainsConsoleUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+
+  const handleCopyHost = () => {
+    if (!currentHost || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(currentHost).then(() => {
+      setCopiedHost(true);
+      setTimeout(() => setCopiedHost(false), 2000);
+    });
+  };
 
   const brandTitle = appBranding.appName.trim() || 'GPH Ispat QC';
   const darkLogo = appBranding.appLogoDark;
@@ -364,9 +382,50 @@ export function LoginView({
             {(authStatus === 'signed_out' || authStatus === 'error') && (
               <div className="space-y-4">
                 {authError && (
-                  <div className="flex items-start gap-2.5 p-3 rounded-xl border border-red-400/40 bg-red-500/15 text-xs text-red-100">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
-                    <span className="leading-relaxed">{authError}</span>
+                  <div className="p-3 rounded-xl border border-red-400/40 bg-red-500/15 text-xs text-red-100 space-y-2">
+                    <div className="flex items-start gap-2.5">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
+                      <span className="leading-relaxed">{authError}</span>
+                    </div>
+                    {isUnauthorizedDomainError && currentHost && (
+                      <div className="pt-2 border-t border-red-400/25 space-y-2 text-[11px] text-red-50/90">
+                        <p className="leading-relaxed">
+                          {lang === 'en'
+                            ? 'Copy this domain and add it in Firebase Console → Authentication → Settings → Authorized domains:'
+                            : 'নিচের ডোমেইনটি কপি করে Firebase Console → Authentication → Settings → Authorized domains-এ Add করুন:'}
+                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <code className="flex-1 min-w-0 truncate px-2 py-1 rounded-lg bg-slate-950/60 border border-white/15 font-mono-num text-[11px] text-sky-200">
+                            {currentHost}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={handleCopyHost}
+                            className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white font-medium transition-colors"
+                          >
+                            {copiedHost ? (
+                              <Check className="w-3 h-3 text-emerald-300" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>{copiedHost ? (lang === 'en' ? 'Copied' : 'কপি হয়েছে') : (lang === 'en' ? 'Copy' : 'কপি')}</span>
+                          </button>
+                        </div>
+                        <a
+                          href={authorizedDomainsConsoleUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200 underline underline-offset-2 font-medium"
+                        >
+                          <span>
+                            {lang === 'en'
+                              ? 'Open Firebase Authorized Domains'
+                              : 'Firebase Authorized Domains খুলুন'}
+                          </span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    )}
                   </div>
                 )}
 

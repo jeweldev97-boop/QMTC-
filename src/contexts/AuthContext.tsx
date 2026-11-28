@@ -128,6 +128,13 @@ function formatFirebaseAuthError(err: unknown): string {
       return 'Please enter a valid email address.';
     case 'auth/operation-not-allowed':
       return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication > Sign-in method). Please use Google Sign-In or enable Email/Password.';
+    case 'auth/unauthorized-domain': {
+      const host =
+        typeof window !== 'undefined' && window.location?.hostname
+          ? window.location.hostname
+          : 'current domain';
+      return `auth/unauthorized-domain: "${host}" is not listed in Firebase Authorized Domains.`;
+    }
     case 'auth/too-many-requests':
       return 'Too many attempts. Please wait a moment and try again.';
     default:

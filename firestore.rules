@@ -49,6 +49,14 @@ service cloud.firestore {
       );
     }
 
+    function isActiveAuthorizedUser() {
+      return isBootstrapAdmin() || (
+        isVerifiedUser()
+        && exists(/databases/$(database)/documents/allowlist/$(userEmail()))
+        && get(/databases/$(database)/documents/allowlist/$(userEmail())).data.active == true
+      );
+    }
+
     function isValidAllowlistUser(data, emailId) {
       return data.keys().hasAll(['email', 'displayName', 'role', 'active', 'addedBy', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['email', 'displayName', 'role', 'active', 'addedBy', 'notes', 'createdAt', 'updatedAt'])
@@ -88,9 +96,143 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidBrandingSettings(data) {
+      return data.keys().hasAll([
+          'appName', 'appSubtitle', 'appLogo', 'appLogoDark',
+          'showHeaderLogo', 'showHeaderName', 'heroTitleEn', 'heroTitleBn',
+          'heroBgImage', 'showHeroBg', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'appName', 'appSubtitle', 'appLogo', 'appLogoDark',
+          'showHeaderLogo', 'showHeaderName', 'heroTitleEn', 'heroTitleBn',
+          'heroBgImage', 'showHeroBg', 'updatedAt'
+        ])
+        && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 100
+        && data.appSubtitle is string && data.appSubtitle.size() <= 160
+        && data.appLogo is string && data.appLogo.size() <= 260000
+        && data.appLogoDark is string && data.appLogoDark.size() <= 260000
+        && data.showHeaderLogo is bool
+        && data.showHeaderName is bool
+        && data.heroTitleEn is string && data.heroTitleEn.size() <= 160
+        && data.heroTitleBn is string && data.heroTitleBn.size() <= 160
+        && data.heroBgImage is string && data.heroBgImage.size() <= 280000
+        && data.showHeroBg is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlantProfileMap(p) {
+      return p is map
+        && p.keys().hasAll(['id', 'name', 'refTag'])
+        && p.keys().hasOnly(['id', 'name', 'refTag'])
+        && p.id is string && p.id in ['plant1', 'plant2']
+        && p.name is string && p.name.size() >= 1 && p.name.size() <= 60
+        && p.refTag is string && p.refTag.size() <= 12;
+    }
+
+    function isValidSharedWorkspaceSettings(data) {
+      return data.keys().hasAll(['calcConfig', 'aiVisionEnabled', 'plantsConfig', 'adminLock', 'updatedAt'])
+        && data.keys().hasOnly(['calcConfig', 'aiVisionEnabled', 'plantsConfig', 'adminLock', 'updatedAt'])
+        && data.calcConfig is map
+        && data.calcConfig.keys().hasAll([
+          'autoCalculate', 'actualDiaFactor', 'piConstant', 'loadDivisor',
+          'agtFallbackMode', 'agtGradeRanges'
+        ])
+        && data.calcConfig.keys().hasOnly([
+          'autoCalculate', 'actualDiaFactor', 'piConstant', 'loadDivisor',
+          'agtFallbackMode', 'agtGradeRanges'
+        ])
+        && data.calcConfig.autoCalculate is bool
+        && data.calcConfig.actualDiaFactor is number
+        && data.calcConfig.piConstant is number
+        && data.calcConfig.loadDivisor is number
+        && data.calcConfig.agtFallbackMode is string
+        && data.calcConfig.agtFallbackMode in ['off', 'auto_range']
+        && data.calcConfig.agtGradeRanges is map
+        && data.calcConfig.agtGradeRanges.size() <= 20
+        && data.aiVisionEnabled is bool
+        && data.plantsConfig is map
+        && data.plantsConfig.keys().hasAll(['plant2Enabled', 'refMode', 'plant1', 'plant2'])
+        && data.plantsConfig.keys().hasOnly(['plant2Enabled', 'refMode', 'plant1', 'plant2'])
+        && data.plantsConfig.plant2Enabled is bool
+        && data.plantsConfig.refMode is string
+        && data.plantsConfig.refMode in ['separate', 'shared']
+        && isValidPlantProfileMap(data.plantsConfig.plant1)
+        && isValidPlantProfileMap(data.plantsConfig.plant2)
+        && data.adminLock is map
+        && data.adminLock.keys().hasAll(['enabled', 'pinHash'])
+        && data.adminLock.keys().hasOnly(['enabled', 'pinHash'])
+        && data.adminLock.enabled is bool
+        && data.adminLock.pinHash is string && data.adminLock.pinHash.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlantSettings(data) {
+      return data.keys().hasAll(['letterhead', 'signatories', 'rightSignatory', 'retentionCutoff', 'updatedAt'])
+        && data.keys().hasOnly(['letterhead', 'signatories', 'rightSignatory', 'retentionCutoff', 'updatedAt'])
+        && data.letterhead is map
+        && data.letterhead.keys().hasAll([
+          'name', 'addr', 'contact', 'section', 'centerStamp',
+          'manufacturingRoute', 'footer', 'logo'
+        ])
+        && data.letterhead.keys().hasOnly([
+          'name', 'addr', 'contact', 'section', 'centerStamp',
+          'manufacturingRoute', 'footer', 'logo'
+        ])
+        && data.letterhead.name is string && data.letterhead.name.size() <= 160
+        && data.letterhead.addr is string && data.letterhead.addr.size() <= 300
+        && data.letterhead.contact is string && data.letterhead.contact.size() <= 200
+        && data.letterhead.section is string && data.letterhead.section.size() <= 160
+        && data.letterhead.centerStamp is string && data.letterhead.centerStamp.size() <= 400
+        && data.letterhead.manufacturingRoute is string && data.letterhead.manufacturingRoute.size() <= 200
+        && data.letterhead.footer is string && data.letterhead.footer.size() <= 300
+        && data.letterhead.logo is string && data.letterhead.logo.size() <= 260000
+        && data.signatories is list
+        && data.signatories.size() <= 20
+        && data.rightSignatory is map
+        && data.rightSignatory.keys().hasAll(['name', 'title', 'company', 'signature'])
+        && data.rightSignatory.keys().hasOnly(['name', 'title', 'company', 'signature'])
+        && data.rightSignatory.name is string && data.rightSignatory.name.size() <= 120
+        && data.rightSignatory.title is string && data.rightSignatory.title.size() <= 120
+        && data.rightSignatory.company is string && data.rightSignatory.company.size() <= 160
+        && data.rightSignatory.signature is string && data.rightSignatory.signature.size() <= 160000
+        && data.retentionCutoff is string && data.retentionCutoff.size() <= 20
+        && data.updatedAt is timestamp;
+    }
+
     // Connection probe document (read-only ping)
     match /test/connection {
       allow get: if isSignedIn();
+    }
+
+    // Public non-PII visual branding synced to Login screen, Header, and Home hero
+    match /appSettings/branding {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && isValidBrandingSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Global workspace settings synced across devices for active authorized QC team members
+    match /appSettings/shared {
+      allow get: if isActiveAuthorizedUser();
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && isValidSharedWorkspaceSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Plant-scoped settings (plant1, plant2) synced across devices for active authorized QC team members
+    match /appSettings/{plantDocId} {
+      allow get: if plantDocId in ['plant1', 'plant2'] && isActiveAuthorizedUser();
+      allow list: if false;
+      allow create, update: if plantDocId in ['plant1', 'plant2']
+        && isAdmin()
+        && isValidPlantSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
 
     // Admin-managed allowlist

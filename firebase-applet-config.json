@@ -1,12 +1,12 @@
 {
-  "projectId": "effective-zenith-vbpf3",
-  "appId": "1:740687003068:web:31327ccabf2195f962ffb9",
-  "apiKey": "AIzaSyDI6F8JzYEEXnCaROyIOVxD6f51Mb0jLSg",
-  "authDomain": "effective-zenith-vbpf3.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-mtcmilltestcerti-4ef9d732-8f7a-48a9-976b-c9e3665999f2",
-  "storageBucket": "effective-zenith-vbpf3.firebasestorage.app",
-  "messagingSenderId": "740687003068",
+  "projectId": "qmtc-82581",
+  "appId": "1:157413668171:web:1cdd2823c9e86a10ec24ce",
+  "apiKey": "AIzaSyDc8KVGcxnA2GbzmkZ2LszbMH5H2PGEvnc",
+  "authDomain": "qmtc-82581.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "qmtc-82581.firebasestorage.app",
+  "messagingSenderId": "157413668171",
   "measurementId": "",
-  "oAuthClientId": "740687003068-mujq141eqafc3jghrmsp870fmptgmrkq.apps.googleusercontent.com",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }

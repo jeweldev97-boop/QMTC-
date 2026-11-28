@@ -42,6 +42,7 @@ import {
   triggerFileDownload,
 } from '../lib/excel';
 import { createCertificatePdfFile, downloadCertificatePdf } from '../lib/pdf';
+import { auth } from '../lib/firebase';
 import { getHeatDiameterOptions } from './MultiDiaModal';
 import { deriveShortCode, formatMtcRefNo, getMtcPeriod } from '../lib/refNumber';
 import type {
@@ -190,8 +191,15 @@ async function prepareImageForApi(file: File): Promise<{
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
-        const base64 = dataUrl.split(',')[1] ?? '';
+        let dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        let base64 = dataUrl.split(',')[1] ?? '';
+        if (base64.length > 3_200_000) {
+          for (const q of [0.75, 0.62, 0.5]) {
+            dataUrl = canvas.toDataURL('image/jpeg', q);
+            base64 = dataUrl.split(',')[1] ?? '';
+            if (base64.length <= 3_200_000) break;
+          }
+        }
         resolve({
           previewUrl: dataUrl,
           imageBase64: base64,
@@ -453,9 +461,17 @@ export function CertificateView({
       const prepared = await prepareImageForApi(file);
       setLdPreview(prepared.previewUrl);
 
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error('Authentication session required for AI Vision.');
+      }
+
       const response = await fetch('/api/parse-ld-card', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           imageBase64: prepared.imageBase64,
           mimeType: prepared.mimeType,
@@ -509,9 +525,17 @@ export function CertificateView({
       const prepared = await prepareImageForApi(file);
       setSlipPreview(prepared.previewUrl);
 
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error('Authentication session required for AI Vision.');
+      }
+
       const response = await fetch('/api/parse-heat-slip', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           imageBase64: prepared.imageBase64,
           mimeType: prepared.mimeType,
