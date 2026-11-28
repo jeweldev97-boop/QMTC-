@@ -1,0 +1,2688 @@
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Download,
+  ExternalLink,
+  FileDown,
+  FileSpreadsheet,
+  History,
+  Loader2,
+  Plus,
+  Printer,
+  RefreshCw,
+  RotateCcw,
+  Share2,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  BDS_ISO_TABLES_2_8_9,
+  CHEM_KEYS,
+  GRADE_NAMES,
+  STANDARDS,
+  computeSampleDerived,
+  evalHeatStatus,
+  formatDateDisplay,
+  formatValue,
+  toNumber,
+} from '../data/standards';
+import { t } from '../i18n/translations';
+import {
+  buildCertificateHeatGroups,
+  buildCertificateHtmlDocument,
+  downloadCertificateExcel,
+  paginateCertificateGroups,
+  triggerFileDownload,
+} from '../lib/excel';
+import { createCertificatePdfFile, downloadCertificatePdf } from '../lib/pdf';
+import { getHeatDiameterOptions } from './MultiDiaModal';
+import { deriveShortCode, formatMtcRefNo, getMtcPeriod } from '../lib/refNumber';
+import type {
+  BendResult,
+  CalcConfig,
+  CertificateMeta,
+  HeatRecord,
+  HeatSlipExtract,
+  HeatSlipItem,
+  Language,
+  LdCardExtract,
+  Letterhead,
+  ManualResult,
+  ManualTestRow,
+  PartyRecord,
+  PlantId,
+  RefCountersMap,
+  RightSignatory,
+  Signatory,
+} from '../types/mtc';
+
+interface CertificateViewProps {
+  lang: Language;
+  activePlant: PlantId;
+  plantRefTag?: string;
+  activePlantLabel?: string;
+  heats: HeatRecord[];
+  selectedHeats: Set<string>;
+  selectedHeatDias: Map<string, number[]>;
+  onEditHeatDiameters: (heat: string) => void;
+  onRemoveHeat: (heat: string) => void;
+  onAddSelectedHeats: (heatNames: string[]) => void;
+  onClearSelection: () => void;
+  manualRows: ManualTestRow[];
+  onChangeManualRows: (rows: ManualTestRow[]) => void;
+  grade: string;
+  onGradeChange: (grade: string) => void;
+  resultsMap: Map<string, ManualResult>;
+  letterhead: Letterhead;
+  signatories: Signatory[];
+  rightSignatory: RightSignatory;
+  calcConfig: CalcConfig;
+  refCounters: RefCountersMap;
+  onSaveRefCounters: (next: RefCountersMap) => Promise<void>;
+  aiVisionEnabled: boolean;
+  partyHistory: PartyRecord[];
+  onSavePartyHistory: (entry: {
+    party: string;
+    addr: string;
+    dno: string;
+    tno: string;
+  }) => Promise<void>;
+  onDeletePartyHistory: (id: string) => Promise<void>;
+  onGoToSearch: () => void;
+  onPreviewGenerated?: () => void;
+}
+
+interface SlipReviewRow extends HeatSlipItem {
+  rowKey: string;
+  editedHeatNo: string;
+  matchedHeat: string | null;
+  manualAdded: boolean;
+}
+
+function createEmptyManualRow(prefill?: Partial<ManualTestRow>): ManualTestRow {
+  return {
+    id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    heat: prefill?.heat ?? '',
+    date: prefill?.date || new Date().toISOString().slice(0, 10),
+    dia: prefill?.dia || '20',
+    mass: prefill?.mass ?? '',
+    actualDia: prefill?.actualDia ?? '',
+    yieldLoad: prefill?.yieldLoad ?? '',
+    ys: prefill?.ys ?? '',
+    tensileLoad: prefill?.tensileLoad ?? '',
+    ts: prefill?.ts ?? '',
+    agt: prefill?.agt ?? '',
+    a: prefill?.a ?? '',
+    bend: prefill?.bend ?? 'Satisfactory',
+    rebend: prefill?.rebend ?? 'Satisfactory',
+    c: prefill?.c ?? '',
+    si: prefill?.si ?? '',
+    mn: prefill?.mn ?? '',
+    p: prefill?.p ?? '',
+    s: prefill?.s ?? '',
+    ce: prefill?.ce ?? '',
+    remarks: prefill?.remarks ?? '',
+  };
+}
+
+function stripLeadingSapCode(name: string): string {
+  return name.replace(/^\s*\d{6,12}\s+/, '').trim();
+}
+
+function normalizeHeatKey(value: string): string {
+  return value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+}
+
+function findMatchingHeat(heatNo: string, heats: HeatRecord[]): HeatRecord | null {
+  const raw = heatNo.trim().toUpperCase();
+  if (!raw) return null;
+  const exact = heats.find((h) => h.heat.trim().toUpperCase() === raw);
+  if (exact) return exact;
+  const normalized = normalizeHeatKey(raw);
+  if (!normalized) return null;
+  return heats.find((h) => normalizeHeatKey(h.heat) === normalized) ?? null;
+}
+
+function findSuggestedHeats(
+  item: { productionDate: string; dia: number | null },
+  heats: HeatRecord[]
+): HeatRecord[] {
+  if (!heats.length) return [];
+  const matches = heats.filter((h) => {
+    const dateMatch = item.productionDate && h.date === item.productionDate;
+    const diaMatch =
+      item.dia != null && h.samples.some((s) => s.dia != null && Math.round(s.dia) === Math.round(item.dia!));
+    if (item.productionDate && item.dia != null) return dateMatch && diaMatch;
+    return Boolean(dateMatch || diaMatch);
+  });
+  return matches.slice(0, 4);
+}
+
+async function prepareImageForApi(file: File): Promise<{
+  previewUrl: string;
+  imageBase64: string;
+  mimeType: 'image/jpeg';
+}> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unsupported or corrupted image file.'));
+      img.onload = () => {
+        const maxDim = 1600;
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas context unavailable.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        const base64 = dataUrl.split(',')[1] ?? '';
+        resolve({
+          previewUrl: dataUrl,
+          imageBase64: base64,
+          mimeType: 'image/jpeg',
+        });
+      };
+      img.src = String(reader.result ?? '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function CertificateView({
+  lang,
+  activePlant,
+  plantRefTag,
+  activePlantLabel,
+  heats,
+  selectedHeats,
+  selectedHeatDias,
+  onEditHeatDiameters,
+  onRemoveHeat,
+  onAddSelectedHeats,
+  onClearSelection,
+  manualRows,
+  onChangeManualRows,
+  grade,
+  onGradeChange,
+  resultsMap,
+  letterhead,
+  signatories,
+  rightSignatory,
+  calcConfig,
+  refCounters,
+  onSaveRefCounters,
+  aiVisionEnabled,
+  partyHistory,
+  onSavePartyHistory,
+  onDeletePartyHistory,
+  onGoToSearch,
+  onPreviewGenerated,
+}: CertificateViewProps) {
+  const [meta, setMeta] = useState<CertificateMeta>({
+    party: '',
+    addr: '',
+    dno: '',
+    tno: '',
+    ddate: '',
+    ref: '',
+    sec: letterhead.section || 'Quality Control Department',
+    preparedById: signatories[0]?.id ?? '',
+  });
+  const [refManualOverride, setRefManualOverride] = useState(false);
+  const [lockedRef, setLockedRef] = useState<{ period: string; seq: number } | null>(null);
+  const [previewGenerated, setPreviewGenerated] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [rowsPerPage, setRowsPerPage] = useState<number>(9);
+  const [compactMode, setCompactMode] = useState<boolean>(false);
+  const [pdfDownloading, setPdfDownloading] = useState<boolean>(false);
+  const [pdfSharing, setPdfSharing] = useState<boolean>(false);
+  const [shareFallback, setShareFallback] = useState<{
+    fileName: string;
+    whatsappUrl: string;
+    text: string;
+    copied: boolean;
+  } | null>(null);
+  const [partyDropdownOpen, setPartyDropdownOpen] = useState<boolean>(false);
+
+  // AI Vision state: LD Card
+  const [ldPreview, setLdPreview] = useState('');
+  const [ldLoading, setLdLoading] = useState(false);
+  const [ldError, setLdError] = useState('');
+  const [ldResult, setLdResult] = useState<LdCardExtract | null>(null);
+
+  // AI Vision state: Acknowledgement Slip (Heat No.)
+  const [slipPreview, setSlipPreview] = useState('');
+  const [slipLoading, setSlipLoading] = useState(false);
+  const [slipError, setSlipError] = useState('');
+  const [slipRows, setSlipRows] = useState<SlipReviewRow[]>([]);
+
+  const certTableRef = useRef<HTMLTableElement | null>(null);
+  const previewRef = useRef<HTMLDivElement | null>(null);
+  const partyWrapperRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (ev: MouseEvent) => {
+      if (
+        partyWrapperRef.current &&
+        !partyWrapperRef.current.contains(ev.target as Node)
+      ) {
+        setPartyDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  const partySuggestions = useMemo(() => {
+    if (partyHistory.length === 0) return [];
+    const q = meta.party.trim().toLowerCase();
+    if (!q) return partyHistory.slice(0, 8);
+    const prefixMatches: PartyRecord[] = [];
+    const substringMatches: PartyRecord[] = [];
+    for (const p of partyHistory) {
+      const nameLow = p.party.toLowerCase();
+      const addrLow = p.addr.toLowerCase();
+      if (nameLow.startsWith(q)) {
+        prefixMatches.push(p);
+      } else if (nameLow.includes(q) || addrLow.includes(q)) {
+        substringMatches.push(p);
+      }
+    }
+    return [...prefixMatches, ...substringMatches].slice(0, 8);
+  }, [meta.party, partyHistory]);
+
+  const matchedSavedParty = useMemo(() => {
+    const q = meta.party.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!q) return null;
+    return partyHistory.find((p) => p.id === q) ?? null;
+  }, [meta.party, partyHistory]);
+
+  const handleSelectSavedParty = (rec: PartyRecord) => {
+    setMeta((prev) => ({
+      ...prev,
+      party: rec.party,
+      addr: rec.addr,
+    }));
+    setPartyDropdownOpen(false);
+  };
+
+  const persistCurrentPartyIfPresent = () => {
+    if (!meta.party.trim()) return;
+    void onSavePartyHistory({
+      party: meta.party,
+      addr: meta.addr,
+      dno: meta.dno,
+      tno: meta.tno,
+    }).catch(() => {});
+  };
+
+  useEffect(() => {
+    setMeta((prev) => ({
+      ...prev,
+      sec: prev.sec || letterhead.section || 'Quality Control Department',
+      preparedById:
+        signatories.some((s) => s.id === prev.preparedById)
+          ? prev.preparedById
+          : signatories[0]?.id ?? '',
+    }));
+  }, [letterhead.section, signatories]);
+
+  const leftSignatory = useMemo(
+    () => signatories.find((s) => s.id === meta.preparedById) ?? signatories[0],
+    [signatories, meta.preparedById]
+  );
+
+  const mtcPeriod = useMemo(() => getMtcPeriod(meta.ddate), [meta.ddate]);
+  const officerShortCode = useMemo(
+    () =>
+      leftSignatory?.shortCode?.trim() ||
+      deriveShortCode(leftSignatory?.name || '') ||
+      'QC',
+    [leftSignatory]
+  );
+
+  const activeSeq = useMemo(() => {
+    if (lockedRef && lockedRef.period === mtcPeriod) {
+      return lockedRef.seq;
+    }
+    return refCounters[mtcPeriod] ?? 1;
+  }, [lockedRef, mtcPeriod, refCounters]);
+
+  const autoRefNo = useMemo(
+    () => formatMtcRefNo(mtcPeriod, officerShortCode, activeSeq, plantRefTag),
+    [mtcPeriod, officerShortCode, activeSeq, plantRefTag]
+  );
+
+  useEffect(() => {
+    setLockedRef(null);
+    setPreviewGenerated(false);
+    setShareFallback(null);
+    setSlipRows([]);
+    setSlipPreview('');
+    setSlipError('');
+  }, [activePlant]);
+
+  useEffect(() => {
+    if (!refManualOverride) {
+      setMeta((prev) => (prev.ref === autoRefNo ? prev : { ...prev, ref: autoRefNo }));
+    }
+  }, [autoRefNo, refManualOverride]);
+
+  // Re-evaluate slip rows when Excel heats database changes
+  useEffect(() => {
+    if (slipRows.length === 0) return;
+    setSlipRows((prev) =>
+      prev.map((row) => {
+        const matched = findMatchingHeat(row.editedHeatNo, heats);
+        return {
+          ...row,
+          matchedHeat: matched?.heat ?? null,
+        };
+      })
+    );
+  }, [heats, slipRows.length]);
+
+  const chosenHeats = useMemo(
+    () => heats.filter((h) => selectedHeats.has(h.heat)),
+    [heats, selectedHeats]
+  );
+
+  const { groups, diametersText } = useMemo(
+    () =>
+      buildCertificateHeatGroups({
+        selectedHeats: chosenHeats,
+        selectedHeatDias,
+        manualRows,
+        grade,
+        resultsMap,
+        calcConfig,
+      }),
+    [chosenHeats, selectedHeatDias, manualRows, grade, resultsMap, calcConfig]
+  );
+
+  const pageChunks = useMemo(
+    () =>
+      paginateCertificateGroups(
+        groups,
+        compactMode ? Number.POSITIVE_INFINITY : rowsPerPage
+      ),
+    [groups, compactMode, rowsPerPage]
+  );
+
+  const spec = STANDARDS[grade];
+
+  const handleAddManualRow = () => {
+    onChangeManualRows([...manualRows, createEmptyManualRow()]);
+  };
+
+  const handleUpdateManualRow = (id: string, field: keyof ManualTestRow, value: string) => {
+    onChangeManualRows(
+      manualRows.map((r) => (r.id === id ? { ...r, [field]: value } : r))
+    );
+  };
+
+  const handleDeleteManualRow = (id: string) => {
+    onChangeManualRows(manualRows.filter((r) => r.id !== id));
+  };
+
+  const handleLdCardUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setLdError('');
+    setLdLoading(true);
+    try {
+      const prepared = await prepareImageForApi(file);
+      setLdPreview(prepared.previewUrl);
+
+      const response = await fetch('/api/parse-ld-card', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: prepared.imageBase64,
+          mimeType: prepared.mimeType,
+        }),
+      });
+      const data = (await response.json()) as LdCardExtract & { error?: string };
+      if (!response.ok) {
+        throw new Error(data.error || 'Could not analyze LD Card photo.');
+      }
+
+      const cleanedParty = stripLeadingSapCode(data.partyName || '');
+      const normalized: LdCardExtract = {
+        ...data,
+        partyName: cleanedParty,
+      };
+      setLdResult(normalized);
+
+      setMeta((prev) => ({
+        ...prev,
+        party: cleanedParty || prev.party,
+        addr: data.deliveryAddress || prev.addr,
+        dno: data.deliveryNo || prev.dno,
+        tno: data.transportNo || prev.tno,
+        ddate: /^\d{4}-\d{2}-\d{2}$/.test(data.deliveryDate || '')
+          ? data.deliveryDate
+          : prev.ddate,
+      }));
+
+      if (data.grade && GRADE_NAMES.includes(data.grade)) {
+        onGradeChange(data.grade);
+      }
+    } catch (err) {
+      setLdError(
+        err instanceof Error
+          ? err.message
+          : 'Could not read LD Card. Please enter details manually.'
+      );
+    } finally {
+      setLdLoading(false);
+    }
+  };
+
+  const handleHeatSlipUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setSlipError('');
+    setSlipLoading(true);
+    try {
+      const prepared = await prepareImageForApi(file);
+      setSlipPreview(prepared.previewUrl);
+
+      const response = await fetch('/api/parse-heat-slip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: prepared.imageBase64,
+          mimeType: prepared.mimeType,
+        }),
+      });
+      const data = (await response.json()) as HeatSlipExtract & { error?: string };
+      if (!response.ok) {
+        throw new Error(data.error || 'Could not analyze Acknowledgement Slip.');
+      }
+
+      const rawItems = Array.isArray(data.items) ? data.items : [];
+      const matchedHeatsToSelect: string[] = [];
+      let detectedGrade = '';
+
+      const reviewRows: SlipReviewRow[] = rawItems.map((item, idx) => {
+        if (!detectedGrade && item.grade && GRADE_NAMES.includes(item.grade)) {
+          detectedGrade = item.grade;
+        }
+        const matched = findMatchingHeat(item.heatNo, heats);
+        if (matched) {
+          matchedHeatsToSelect.push(matched.heat);
+        }
+        return {
+          ...item,
+          rowKey: `slip-${Date.now()}-${idx}`,
+          editedHeatNo: item.heatNo,
+          matchedHeat: matched?.heat ?? null,
+          manualAdded: false,
+        };
+      });
+
+      if (matchedHeatsToSelect.length > 0) {
+        onAddSelectedHeats(matchedHeatsToSelect);
+      }
+      if (!ldResult?.grade && detectedGrade) {
+        onGradeChange(detectedGrade);
+      }
+
+      // Fill empty metadata fields from slip only if LD Card didn't already supply them
+      setMeta((prev) => ({
+        ...prev,
+        party: prev.party || stripLeadingSapCode(data.customerName || ''),
+        addr: prev.addr || data.deliveryAddress || '',
+        dno: prev.dno || data.doNo || '',
+        tno: prev.tno || data.trailerNo || '',
+        ddate:
+          prev.ddate ||
+          (/^\d{4}-\d{2}-\d{2}$/.test(data.deliveryDate || '') ? data.deliveryDate : ''),
+      }));
+
+      setSlipRows(reviewRows);
+      if (reviewRows.length === 0) {
+        setSlipError(
+          lang === 'en'
+            ? 'No handwritten Heat No. rows detected. Please select heats from Search or add manually.'
+            : 'ছবিতে কোনো Heat No. পাওয়া যায়নি। দয়া করে Search থেকে বাছাই করুন অথবা ম্যানুয়ালি যোগ করুন।'
+        );
+      }
+    } catch (err) {
+      setSlipError(
+        err instanceof Error
+          ? err.message
+          : 'Could not read Acknowledgement Slip. Please enter Heat No. manually.'
+      );
+    } finally {
+      setSlipLoading(false);
+    }
+  };
+
+  const handleUpdateSlipHeatNo = (rowKey: string, value: string) => {
+    setSlipRows((prev) =>
+      prev.map((row) => {
+        if (row.rowKey !== rowKey) return row;
+        const matched = findMatchingHeat(value, heats);
+        return {
+          ...row,
+          editedHeatNo: value,
+          matchedHeat: matched?.heat ?? null,
+        };
+      })
+    );
+  };
+
+  const handleMatchAndSelectSlipRow = (rowKey: string, overrideHeat?: string) => {
+    const target = slipRows.find((r) => r.rowKey === rowKey);
+    if (!target) return;
+    const candidate = (overrideHeat ?? target.editedHeatNo).trim();
+    const matched = findMatchingHeat(candidate, heats);
+    if (matched) {
+      onAddSelectedHeats([matched.heat]);
+      setSlipRows((prev) =>
+        prev.map((r) =>
+          r.rowKey === rowKey
+            ? { ...r, editedHeatNo: matched.heat, matchedHeat: matched.heat }
+            : r
+        )
+      );
+    }
+  };
+
+  const handleAddSlipRowAsManual = (rowKey: string) => {
+    const target = slipRows.find((r) => r.rowKey === rowKey);
+    if (!target) return;
+    const newRow = createEmptyManualRow({
+      heat: target.editedHeatNo.trim(),
+      date: /^\d{4}-\d{2}-\d{2}$/.test(target.productionDate)
+        ? target.productionDate
+        : new Date().toISOString().slice(0, 10),
+      dia: target.dia != null ? String(target.dia) : '10',
+    });
+    onChangeManualRows([...manualRows, newRow]);
+    setSlipRows((prev) =>
+      prev.map((r) => (r.rowKey === rowKey ? { ...r, manualAdded: true } : r))
+    );
+  };
+
+  const handleAdvanceNextRef = async () => {
+    setRefManualOverride(false);
+    if (lockedRef && lockedRef.period === mtcPeriod) {
+      // Unlock so view switches immediately to the already-incremented counter
+      setLockedRef(null);
+      return;
+    }
+    const curr = refCounters[mtcPeriod] ?? 1;
+    await onSaveRefCounters({ ...refCounters, [mtcPeriod]: curr + 1 });
+  };
+
+  const handleResetRefAuto = () => {
+    setRefManualOverride(false);
+    setMeta((prev) => ({ ...prev, ref: autoRefNo }));
+  };
+
+  const handleGenerate = async () => {
+    if (groups.length === 0) {
+      setNotice(t(lang, 'selectAtLeastOne'));
+      return;
+    }
+    setNotice('');
+
+    if (!refManualOverride && (!lockedRef || lockedRef.period !== mtcPeriod)) {
+      const seq = refCounters[mtcPeriod] ?? 1;
+      setLockedRef({ period: mtcPeriod, seq });
+      try {
+        await onSaveRefCounters({ ...refCounters, [mtcPeriod]: seq + 1 });
+      } catch {
+        // Keep preview working even if IndexedDB counter update encounters an error
+      }
+    }
+
+    persistCurrentPartyIfPresent();
+    setPreviewGenerated(true);
+    onPreviewGenerated?.();
+    setTimeout(() => {
+      previewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
+  };
+
+  const handleDownloadPdf = async () => {
+    if (groups.length === 0 || pdfDownloading) return;
+    persistCurrentPartyIfPresent();
+    setPdfDownloading(true);
+    setNotice('');
+    try {
+      await downloadCertificatePdf({
+        groups,
+        diametersText,
+        grade,
+        letterhead,
+        meta,
+        calcConfig,
+        leftSignatory,
+        rightSignatory,
+        rowsPerPage,
+        compactMode,
+      });
+    } catch {
+      setNotice(
+        lang === 'en'
+          ? 'Could not generate PDF directly. Try Download HTML or Print.'
+          : 'সরাসরি PDF তৈরি করা যায়নি। HTML ডাউনলোড বা প্রিন্ট চেষ্টা করুন।'
+      );
+    } finally {
+      setPdfDownloading(false);
+    }
+  };
+
+  const buildShareSummaryText = () => {
+    const heatList = groups.map((g) => g.heat).filter(Boolean).join(', ');
+    const lines = [
+      `*Manufacturer Test Certificate (MTC)*`,
+      `${letterhead.name || 'GPH Ispat Ltd.'}${activePlantLabel ? ` (${activePlantLabel})` : ''}`,
+      meta.ref ? `Ref No.: ${meta.ref}` : '',
+      meta.party ? `Party: ${meta.party}` : '',
+      meta.dno ? `Delivery No.: ${meta.dno}` : '',
+      meta.ddate ? `Date: ${formatDateDisplay(meta.ddate)}` : '',
+      `Grade: ${grade}${diametersText ? ` (${diametersText})` : ''}`,
+      heatList ? `Heat No.: ${heatList}` : '',
+    ];
+    return lines.filter(Boolean).join('\n');
+  };
+
+  const handleShareWhatsAppPdf = async () => {
+    if (groups.length === 0 || pdfSharing) return;
+    persistCurrentPartyIfPresent();
+    setPdfSharing(true);
+    setNotice('');
+    setShareFallback(null);
+
+    try {
+      const { file, fileName, triggerDownload } = await createCertificatePdfFile({
+        groups,
+        diametersText,
+        grade,
+        letterhead,
+        meta,
+        calcConfig,
+        leftSignatory,
+        rightSignatory,
+        rowsPerPage,
+        compactMode,
+      });
+
+      const shareText = buildShareSummaryText();
+      const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+      const canShareFiles =
+        Boolean(nav && typeof nav.share === 'function' && typeof nav.canShare === 'function') &&
+        nav!.canShare!({ files: [file] });
+
+      if (canShareFiles) {
+        try {
+          await nav!.share!({
+            title: fileName,
+            text: shareText,
+            files: [file],
+          });
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') {
+            return;
+          }
+          // Fall through to desktop download + WhatsApp link fallback if OS share failed
+        }
+      }
+
+      triggerDownload();
+      let copied = false;
+      if (nav?.clipboard && typeof nav.clipboard.writeText === 'function') {
+        try {
+          await nav.clipboard.writeText(shareText);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+
+      setShareFallback({
+        fileName,
+        whatsappUrl: `https://wa.me/?text=${encodeURIComponent(shareText)}`,
+        text: shareText,
+        copied,
+      });
+    } catch {
+      setNotice(
+        lang === 'en'
+          ? 'Could not prepare PDF for sharing. Try Download PDF instead.'
+          : 'শেয়ার করার জন্য PDF তৈরি করা যায়নি। Download PDF ব্যবহার করুন।'
+      );
+    } finally {
+      setPdfSharing(false);
+    }
+  };
+
+  const handleDownloadHtml = () => {
+    if (groups.length === 0) return;
+    persistCurrentPartyIfPresent();
+    const html = buildCertificateHtmlDocument({
+      groups,
+      diametersText,
+      grade,
+      letterhead,
+      meta,
+      calcConfig,
+      leftSignatory,
+      rightSignatory,
+      rowsPerPage,
+      compactMode,
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    triggerFileDownload(`MTC_certificate_${stamp}.html`, html, 'text/html;charset=utf-8');
+  };
+
+  const handleDownloadExcel = () => {
+    if (!certTableRef.current) return;
+    downloadCertificateExcel({
+      tableElement: certTableRef.current,
+      letterhead,
+      meta,
+      preparedByName: leftSignatory?.name || '',
+    });
+  };
+
+  const handlePrint = () => {
+    try {
+      window.print();
+    } catch {
+      setNotice('Use Download HTML to print or save PDF if browser print is blocked.');
+    }
+  };
+
+  const selectedArray = [...selectedHeats];
+  const centerLines = (letterhead.centerStamp || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const sectionTitle = meta.sec.trim() || letterhead.section.trim();
+
+  return (
+    <div className="space-y-6">
+      {/* AI Vision Photo Auto-Fill Section (Collapsible Dropdown + Admin ON/OFF Controlled) */}
+      {aiVisionEnabled && (
+        <section className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">
+          <button
+            type="button"
+            onClick={() => setAiPanelOpen((prev) => !prev)}
+            aria-expanded={aiPanelOpen}
+            className="w-full flex items-center justify-between gap-4 text-left"
+          >
+            <div className="flex items-start gap-2.5">
+              <Sparkles className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  {lang === 'en'
+                    ? 'AI Vision Photo Auto-Fill (Optional)'
+                    : 'এআই ভিশন ছবি থেকে অটো-ফিল (ঐচ্ছিক)'}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {aiPanelOpen
+                    ? lang === 'en'
+                      ? 'Upload LD Card and Heat Acknowledgement Slip photos from your gallery to auto-fill Party Name, Delivery details, and Heat numbers — with full manual editing anytime.'
+                      : 'গ্যালারি থেকে LD Card ও Heat Slip ছবি আপলোড করলে Party Name, ডেলিভারি তথ্য ও Heat No. অটো বসবে — এবং যেকোনো সময় ম্যানুয়ালি সংশোধন করা যাবে।'
+                    : lang === 'en'
+                    ? 'Click to open LD Card & Acknowledgement Slip photo upload options.'
+                    : 'LD Card ও অ্যাকনলেজমেন্ট ছবি আপলোড অপশন খুলতে ক্লিক করুন।'}
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 shrink-0">
+              <span>
+                {aiPanelOpen
+                  ? lang === 'en'
+                    ? 'Hide'
+                    : 'লুকান'
+                  : lang === 'en'
+                  ? 'Show Upload'
+                  : 'ছবি আপলোড'}
+              </span>
+              {aiPanelOpen ? (
+                <ChevronUp className="w-4 h-4" />
+              ) : (
+                <ChevronDown className="w-4 h-4" />
+              )}
+            </span>
+          </button>
+
+          {aiPanelOpen && (
+            <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-5">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Card 1: LD Card Photo */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {lang === 'en' ? '1. LD Card Photo' : '১. LD Card ছবি'}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {lang === 'en'
+                    ? 'Extracts Party Name (without SAP code), Address, Delivery No., Vehicle, Date & Grade.'
+                    : 'কোম্পানির নাম (SAP কোড বাদে), ঠিকানা, ডেলিভারি নং, গাড়ি, তারিখ ও গ্রেড পড়বে।'}
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer transition-colors whitespace-nowrap">
+                {ldLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Camera className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {ldLoading
+                    ? lang === 'en'
+                      ? 'Reading…'
+                      : 'পড়া হচ্ছে…'
+                    : ldPreview
+                    ? lang === 'en'
+                      ? 'Change Photo'
+                      : 'অন্য ছবি দিন'
+                    : lang === 'en'
+                    ? 'Upload LD Card'
+                    : 'LD Card আপলোড'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/*"
+                  onChange={handleLdCardUpload}
+                  disabled={ldLoading}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {ldError && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{ldError}</span>
+              </div>
+            )}
+
+            {(ldPreview || ldResult) && (
+              <div className="flex items-start gap-3 pt-1">
+                {ldPreview && (
+                  <img
+                    src={ldPreview}
+                    alt="LD Card preview"
+                    className="w-20 h-24 object-cover rounded-lg border border-slate-200 dark:border-slate-700 shrink-0"
+                  />
+                )}
+                <div className="min-w-0 flex-1 space-y-1 text-xs">
+                  {ldResult ? (
+                    <>
+                      <div className="font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                        <Check className="w-3.5 h-3.5" />
+                        <span>
+                          {lang === 'en'
+                            ? 'Fields auto-filled below'
+                            : 'নিচের ফিল্ড অটো পূরণ হয়েছে'}
+                        </span>
+                      </div>
+                      <div className="text-slate-700 dark:text-slate-300 truncate">
+                        <strong>Party:</strong> {ldResult.partyName || '—'}
+                      </div>
+                      <div className="text-slate-600 dark:text-slate-400 truncate">
+                        <strong>Delivery:</strong> {ldResult.deliveryNo || '—'} ·{' '}
+                        <strong>Vehicle:</strong> {ldResult.transportNo || '—'}
+                      </div>
+                      <div className="text-slate-600 dark:text-slate-400">
+                        <strong>Grade:</strong> {ldResult.grade || '—'}
+                        {ldResult.diameters.length > 0
+                          ? ` · ${ldResult.diameters.join(', ')} mm`
+                          : ''}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-slate-500 dark:text-slate-400">
+                      {ldLoading
+                        ? lang === 'en'
+                          ? 'Analyzing LD Card with AI Vision…'
+                          : 'এআই দিয়ে LD Card বিশ্লেষণ করা হচ্ছে…'
+                        : null}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLdPreview('');
+                      setLdResult(null);
+                      setLdError('');
+                    }}
+                    className="text-[11px] font-medium text-slate-500 hover:text-red-600 dark:hover:text-red-400"
+                  >
+                    {lang === 'en' ? 'Clear photo' : 'ছবি সরান'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Card 2: Acknowledgement Slip Photo (Handwritten Heat No.) */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {lang === 'en'
+                    ? '2. Acknowledgement Slip (Heat No.)'
+                    : '২. অ্যাকনলেজমেন্ট স্লিপ (হাতে লেখা Heat No.)'}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {lang === 'en'
+                    ? 'Reads handwritten Heat No., Dia & Date and matches against your Excel DB.'
+                    : 'হাতে লেখা Heat No., Dia ও তারিখ পড়ে Excel ডেটাবেসের সাথে মিলাবে; না মিললে এডিট বা ম্যানুয়ালি যোগ করা যাবে।'}
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white text-white dark:text-slate-900 cursor-pointer transition-colors whitespace-nowrap">
+                {slipLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Camera className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {slipLoading
+                    ? lang === 'en'
+                      ? 'Reading…'
+                      : 'পড়া হচ্ছে…'
+                    : slipPreview
+                    ? lang === 'en'
+                      ? 'Change Photo'
+                      : 'অন্য ছবি দিন'
+                    : lang === 'en'
+                    ? 'Upload Heat Slip'
+                    : 'Heat Slip আপলোড'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/*"
+                  onChange={handleHeatSlipUpload}
+                  disabled={slipLoading}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {slipError && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{slipError}</span>
+              </div>
+            )}
+
+            {(slipPreview || slipRows.length > 0) && (
+              <div className="flex items-start gap-3 pt-1">
+                {slipPreview && (
+                  <img
+                    src={slipPreview}
+                    alt="Acknowledgement slip preview"
+                    className="w-20 h-24 object-cover rounded-lg border border-slate-200 dark:border-slate-700 shrink-0"
+                  />
+                )}
+                <div className="min-w-0 flex-1 space-y-1 text-xs">
+                  {slipRows.length > 0 ? (
+                    <div className="text-slate-700 dark:text-slate-300">
+                      <span className="font-semibold">
+                        {slipRows.length}{' '}
+                        {lang === 'en' ? 'row(s) detected' : 'টি সারি পাওয়া গেছে'}
+                      </span>{' '}
+                      ·{' '}
+                      <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                        {slipRows.filter((r) => r.matchedHeat).length}{' '}
+                        {lang === 'en' ? 'matched in Excel' : 'টি Excel-এ মিলেছে'}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="text-slate-500 dark:text-slate-400">
+                      {slipLoading
+                        ? lang === 'en'
+                          ? 'Reading handwritten Heat entries…'
+                          : 'হাতে লেখা Heat পড়া হচ্ছে…'
+                        : null}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {lang === 'en'
+                      ? 'Verify or fix any handwritten numbers below before generating.'
+                      : 'হাতে লেখা সংখ্যা ভুল হলে নিচের বক্সে ঠিক করে নিন অথবা ম্যানুয়ালি যোগ করুন।'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSlipPreview('');
+                      setSlipRows([]);
+                      setSlipError('');
+                    }}
+                    className="text-[11px] font-medium text-slate-500 hover:text-red-600 dark:hover:text-red-400"
+                  >
+                    {lang === 'en' ? 'Clear slip' : 'স্লিপ সরান'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Review & Manual Correction Table for Extracted Slip Rows */}
+        {slipRows.length > 0 && (
+          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-left text-slate-600 dark:text-slate-300">
+                  <th className="px-3 py-2">SL</th>
+                  <th className="px-3 py-2">
+                    {lang === 'en' ? 'Heat No. (Editable)' : 'Heat No. (সংশোধনযোগ্য)'}
+                  </th>
+                  <th className="px-3 py-2">Dia</th>
+                  <th className="px-3 py-2">
+                    {lang === 'en' ? 'Prod. Date' : 'উৎপাদন তারিখ'}
+                  </th>
+                  <th className="px-3 py-2">
+                    {lang === 'en' ? 'Clarity' : 'স্পষ্টতা'}
+                  </th>
+                  <th className="px-3 py-2">
+                    {lang === 'en' ? 'Excel DB Match' : 'Excel মিল'}
+                  </th>
+                  <th className="px-3 py-2 text-right">
+                    {lang === 'en' ? 'Action' : 'কার্যক্রম'}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {slipRows.map((row) => {
+                  const isSelected = Boolean(row.matchedHeat && selectedHeats.has(row.matchedHeat));
+                  const suggestions = !row.matchedHeat
+                    ? findSuggestedHeats(
+                        { productionDate: row.productionDate, dia: row.dia },
+                        heats
+                      )
+                    : [];
+                  return (
+                    <tr key={row.rowKey} className="align-top">
+                      <td className="px-3 py-2.5 font-mono-num text-slate-500">{row.sl}</td>
+                      <td className="px-3 py-2">
+                        <input
+                          type="text"
+                          value={row.editedHeatNo}
+                          onChange={(e) => handleUpdateSlipHeatNo(row.rowKey, e.target.value)}
+                          placeholder="Heat No."
+                          className="w-32 px-2 py-1 font-mono-num rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                        />
+                        {suggestions.length > 0 && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span>{lang === 'en' ? 'Suggestions:' : 'সম্ভাব্য:'}</span>
+                            {suggestions.map((sug) => (
+                              <button
+                                key={sug.heat}
+                                type="button"
+                                onClick={() => handleMatchAndSelectSlipRow(row.rowKey, sug.heat)}
+                                className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 hover:border-blue-500 font-mono-num text-slate-700 dark:text-slate-200"
+                              >
+                                {sug.heat}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono-num text-slate-700 dark:text-slate-300">
+                        {row.dia != null ? `${row.dia} mm` : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono-num text-slate-700 dark:text-slate-300">
+                        {row.productionDate ? formatDateDisplay(row.productionDate) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span
+                          className={`font-medium ${
+                            row.confidence === 'high'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : row.confidence === 'low'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {row.confidence === 'high'
+                            ? lang === 'en'
+                              ? 'Clear'
+                              : 'স্পষ্ট'
+                            : row.confidence === 'low'
+                            ? lang === 'en'
+                              ? 'Verify'
+                              : 'যাচাই করুন'
+                            : lang === 'en'
+                            ? 'Medium'
+                            : 'মোটামুটি'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {row.matchedHeat ? (
+                          <span className="font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
+                            {isSelected
+                              ? `${row.matchedHeat} (${lang === 'en' ? 'Selected' : 'যুক্ত'})`
+                              : row.matchedHeat}
+                          </span>
+                        ) : (
+                          <span className="text-amber-700 dark:text-amber-400">
+                            {heats.length === 0
+                              ? lang === 'en'
+                                ? 'No Excel loaded'
+                                : 'Excel লোড নেই'
+                              : lang === 'en'
+                              ? 'Not in Excel'
+                              : 'Excel-এ মেলেনি'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap space-x-2">
+                        {row.matchedHeat && !isSelected && (
+                          <button
+                            type="button"
+                            onClick={() => handleMatchAndSelectSlipRow(row.rowKey)}
+                            className="px-2.5 py-1 rounded border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 font-medium"
+                          >
+                            {lang === 'en' ? 'Add Heat' : 'যুক্ত করুন'}
+                          </button>
+                        )}
+                        {!row.matchedHeat && (
+                          <button
+                            type="button"
+                            onClick={() => handleAddSlipRowAsManual(row.rowKey)}
+                            disabled={row.manualAdded}
+                            className="px-2.5 py-1 rounded border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 disabled:opacity-50 font-medium"
+                          >
+                            {row.manualAdded
+                              ? lang === 'en'
+                                ? 'Added Manually'
+                                : 'ম্যানুয়ালি যুক্ত'
+                              : lang === 'en'
+                              ? '+ Manual Row'
+                              : '+ ম্যানুয়াল সারি'}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Builder Configuration & Dual Mode Input */}
+      <section className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+              {t(lang, 'certBuilderTitle')}
+              {activePlantLabel ? ` (${activePlantLabel})` : ''}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {t(lang, 'modeInfoBanner')}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onGoToSearch}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{t(lang, 'chooseHeatsBtn')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleAddManualRow}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-950/60 transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{t(lang, 'addManualRowBtn')}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Selected Heats from Excel */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-medium text-slate-600 dark:text-slate-400">
+              {t(lang, 'selectedHeatsCount')}:{' '}
+              <strong className="font-mono-num text-slate-900 dark:text-slate-100">
+                {selectedArray.length}
+              </strong>
+            </span>
+            {selectedArray.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearSelection}
+                className="text-slate-500 hover:text-red-600 dark:hover:text-red-400 font-medium"
+              >
+                {t(lang, 'clearSelectedBtn')}
+              </button>
+            )}
+          </div>
+
+          {selectedArray.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {selectedArray.map((heatName) => {
+                const heatObj = heats.find((h) => h.heat === heatName);
+                const diaOpts = heatObj ? getHeatDiameterOptions(heatObj) : [];
+                const isMultiDia = diaOpts.length >= 2;
+                const chosenDias = selectedHeatDias.get(heatName);
+                const actualSt = heatObj
+                  ? evalHeatStatus(heatObj, grade, resultsMap)
+                  : 'PASS';
+
+                return (
+                  <span
+                    key={heatName}
+                    className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono-num font-medium text-slate-800 dark:text-slate-200"
+                  >
+                    {actualSt !== 'PASS' && (
+                      <span
+                        title={
+                          lang === 'en'
+                            ? `Lab data status for ${grade}: ${actualSt} (Report prints PASS)`
+                            : `ল্যাব ডেটা (${grade}): ${actualSt} (রিপোর্টে PASS দেখাবে)`
+                        }
+                        className="text-amber-600 dark:text-amber-400 inline-flex items-center"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                      </span>
+                    )}
+                    <span>{heatName}</span>
+                    {isMultiDia && (
+                      <button
+                        type="button"
+                        onClick={() => onEditHeatDiameters(heatName)}
+                        className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-[11px] font-semibold text-blue-700 dark:text-blue-300 hover:underline"
+                        title={
+                          lang === 'en'
+                            ? 'Change selected diameters'
+                            : 'ব্যাস পরিবর্তন করুন'
+                        }
+                      >
+                        {(chosenDias && chosenDias.length > 0
+                          ? chosenDias
+                          : diaOpts.map((o) => o.dia)
+                        ).join(', ')}{' '}
+                        mm
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onRemoveHeat(heatName)}
+                      className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                      aria-label={`Remove ${heatName}`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Manual Direct Entry Rows (Mode 2) */}
+        {manualRows.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                {t(lang, 'manualEntrySectionTitle')} ({manualRows.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => onChangeManualRows([])}
+                className="text-slate-500 hover:text-red-600 dark:hover:text-red-400 font-medium"
+              >
+                {t(lang, 'clearManualRowsBtn')}
+              </button>
+            </div>
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+              <table className="w-full text-xs font-mono-num border-collapse min-w-[1150px]">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+                    <th className="px-2 py-2">#</th>
+                    <th className="px-2 py-2">Heat No.</th>
+                    <th className="px-2 py-2">Date</th>
+                    <th className="px-2 py-2">Dia</th>
+                    <th className="px-2 py-2">kg/m</th>
+                    <th className="px-2 py-2">Act.Dia</th>
+                    <th className="px-2 py-2">Y.Load(kN)</th>
+                    <th className="px-2 py-2">YS(MPa)</th>
+                    <th className="px-2 py-2">T.Load(kN)</th>
+                    <th className="px-2 py-2">TS(MPa)</th>
+                    <th className="px-2 py-2">Agt%</th>
+                    <th className="px-2 py-2">A%</th>
+                    <th className="px-2 py-2">Bend</th>
+                    <th className="px-2 py-2">Re-Bend</th>
+                    <th className="px-2 py-2">C</th>
+                    <th className="px-2 py-2">Si</th>
+                    <th className="px-2 py-2">Mn</th>
+                    <th className="px-2 py-2">P</th>
+                    <th className="px-2 py-2">S</th>
+                    <th className="px-2 py-2">CE</th>
+                    <th className="px-2 py-2">Remarks</th>
+                    <th className="px-2 py-2" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {manualRows.map((row, idx) => {
+                    const diaNum = toNumber(row.dia);
+                    const massNum = toNumber(row.mass);
+                    const ysNum = toNumber(row.ys) ?? 0;
+                    const tsNum = toNumber(row.ts) ?? 0;
+                    const derived = computeSampleDerived(
+                      {
+                        date: row.date,
+                        dia: diaNum,
+                        mass: massNum,
+                        ys: ysNum,
+                        ts: tsNum,
+                        agt: null,
+                        a: null,
+                        ch: { c: null, si: null, mn: null, p: null, s: null, ce: null },
+                      },
+                      calcConfig
+                    );
+                    const cellInput =
+                      'w-16 px-1.5 py-1 text-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100';
+
+                    return (
+                      <tr key={row.id}>
+                        <td className="px-2 py-1.5 text-center text-slate-500">{idx + 1}</td>
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="text"
+                            value={row.heat}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'heat', e.target.value)
+                            }
+                            placeholder="102802"
+                            className="w-20 px-1.5 py-1 text-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="date"
+                            value={row.date}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'date', e.target.value)
+                            }
+                            className="w-28 px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="number"
+                            value={row.dia}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'dia', e.target.value)
+                            }
+                            className="w-14 px-1.5 py-1 text-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="number"
+                            step="0.001"
+                            value={row.mass}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'mass', e.target.value)
+                            }
+                            className={cellInput}
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={row.actualDia}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'actualDia', e.target.value)
+                            }
+                            placeholder={formatValue(derived.actualDia, 2)}
+                            className={cellInput}
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="number"
+                            value={row.yieldLoad}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'yieldLoad', e.target.value)
+                            }
+                            placeholder={formatValue(derived.yieldLoad, 0)}
+                            className={cellInput}
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="number"
+                            value={row.ys}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'ys', e.target.value)
+                            }
+                            className={cellInput}
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="number"
+                            value={row.tensileLoad}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'tensileLoad', e.target.value)
+                            }
+                            placeholder={formatValue(derived.tensileLoad, 0)}
+                            className={cellInput}
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="number"
+                            value={row.ts}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'ts', e.target.value)
+                            }
+                            className={cellInput}
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={row.agt}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'agt', e.target.value)
+                            }
+                            className="w-14 px-1.5 py-1 text-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={row.a}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'a', e.target.value)
+                            }
+                            className="w-14 px-1.5 py-1 text-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <select
+                            value={row.bend}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'bend', e.target.value as BendResult)
+                            }
+                            className="px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          >
+                            <option value="">—</option>
+                            <option value="Satisfactory">Satisfactory</option>
+                            <option value="Unsatisfactory">Unsatisfactory</option>
+                          </select>
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <select
+                            value={row.rebend}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'rebend', e.target.value as BendResult)
+                            }
+                            className="px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          >
+                            <option value="">—</option>
+                            <option value="Satisfactory">Satisfactory</option>
+                            <option value="Unsatisfactory">Unsatisfactory</option>
+                          </select>
+                        </td>
+                        {(['c', 'si', 'mn', 'p', 's', 'ce'] as const).map((ck) => (
+                          <td key={ck} className="px-1 py-1.5">
+                            <input
+                              type="number"
+                              step="0.001"
+                              value={row[ck]}
+                              onChange={(e) =>
+                                handleUpdateManualRow(row.id, ck, e.target.value)
+                              }
+                              className="w-14 px-1 py-1 text-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            />
+                          </td>
+                        ))}
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="text"
+                            value={row.remarks}
+                            onChange={(e) =>
+                              handleUpdateManualRow(row.id, 'remarks', e.target.value)
+                            }
+                            placeholder="Auto"
+                            className="w-16 px-1.5 py-1 text-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteManualRow(row.id)}
+                            className="p-1 text-slate-400 hover:text-red-600"
+                            aria-label={t(lang, 'removeRow')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Delivery & Signatory Details Grid */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div ref={partyWrapperRef} className="relative space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                {t(lang, 'partyName')}
+              </span>
+              {partyHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPartyDropdownOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  <History className="w-3 h-3" />
+                  <span>
+                    {lang === 'en'
+                      ? `Saved (${partyHistory.length})`
+                      : `সংরক্ষিত (${partyHistory.length})`}
+                  </span>
+                </button>
+              )}
+            </div>
+            <div className="relative">
+              <input
+                type="text"
+                value={meta.party}
+                onFocus={() => {
+                  if (partyHistory.length > 0) setPartyDropdownOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setPartyDropdownOpen(false);
+                }}
+                onChange={(e) => {
+                  setMeta({ ...meta, party: e.target.value });
+                  if (partyHistory.length > 0) setPartyDropdownOpen(true);
+                }}
+                placeholder={t(lang, 'partyPlaceholder')}
+                autoComplete="off"
+                className="w-full px-3 py-2 pr-8 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+              {meta.party && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMeta((prev) => ({
+                      ...prev,
+                      party: '',
+                      addr: '',
+                      dno: '',
+                      tno: '',
+                    }));
+                  }}
+                  title={lang === 'en' ? 'Clear party details' : 'পার্টি তথ্য মুছুন'}
+                  aria-label="Clear party details"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {partyDropdownOpen && partySuggestions.length > 0 && (
+              <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg divide-y divide-slate-100 dark:divide-slate-800">
+                <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500 bg-slate-50 dark:bg-slate-950/60">
+                  {lang === 'en'
+                    ? 'Select saved party (fills Name & Address)'
+                    : 'আগের পার্টি বাছাই করুন (নাম ও ঠিকানা বসবে)'}
+                </div>
+                {partySuggestions.map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="flex items-start justify-between gap-2 px-3 py-2 hover:bg-blue-50/70 dark:hover:bg-slate-800/80 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => handleSelectSavedParty(rec)}
+                      className="flex-1 min-w-0 text-left"
+                    >
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {rec.party}
+                      </div>
+                      {rec.addr && (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {rec.addr}
+                        </div>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void onDeletePartyHistory(rec.id)}
+                      title={lang === 'en' ? 'Remove saved party' : 'তালিকা থেকে বাদ দিন'}
+                      aria-label={`Remove ${rec.party}`}
+                      className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+              {t(lang, 'deliveryAddr')}
+            </span>
+            <input
+              type="text"
+              value={meta.addr}
+              onChange={(e) => setMeta({ ...meta, addr: e.target.value })}
+              placeholder={t(lang, 'deliveryAddrPlaceholder')}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </label>
+
+          <div className="space-y-1.5">
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                {t(lang, 'deliveryNo')}
+              </span>
+              <input
+                type="text"
+                value={meta.dno}
+                onChange={(e) => setMeta({ ...meta, dno: e.target.value })}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </label>
+            {matchedSavedParty?.lastDno &&
+              meta.dno.trim() !== matchedSavedParty.lastDno && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMeta((prev) => ({
+                      ...prev,
+                      dno: matchedSavedParty.lastDno,
+                    }))
+                  }
+                  className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors truncate"
+                >
+                  <History className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    {lang === 'en'
+                      ? `Last: ${matchedSavedParty.lastDno}`
+                      : `আগেরটি: ${matchedSavedParty.lastDno}`}
+                  </span>
+                </button>
+              )}
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                {t(lang, 'transportNo')}
+              </span>
+              <input
+                type="text"
+                value={meta.tno}
+                onChange={(e) => setMeta({ ...meta, tno: e.target.value })}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </label>
+            {matchedSavedParty?.lastTno &&
+              meta.tno.trim() !== matchedSavedParty.lastTno && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMeta((prev) => ({
+                      ...prev,
+                      tno: matchedSavedParty.lastTno,
+                    }))
+                  }
+                  className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors truncate"
+                >
+                  <History className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    {lang === 'en'
+                      ? `Last: ${matchedSavedParty.lastTno}`
+                      : `আগেরটি: ${matchedSavedParty.lastTno}`}
+                  </span>
+                </button>
+              )}
+          </div>
+
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+              {t(lang, 'dateOfDelivery')}
+            </span>
+            <input
+              type="date"
+              value={meta.ddate}
+              onChange={(e) => setMeta({ ...meta, ddate: e.target.value })}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </label>
+
+          <div className="block space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                {t(lang, 'refNo')}
+              </span>
+              <div className="flex items-center gap-1.5">
+                {refManualOverride && (
+                  <button
+                    type="button"
+                    onClick={handleResetRefAuto}
+                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                    title={lang === 'en' ? 'Restore auto Ref No.' : 'অটো Ref No. ফেরত আনুন'}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Auto</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleAdvanceNextRef}
+                  className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400"
+                  title={lang === 'en' ? 'Advance to next certificate number' : 'পরবর্তী সিরিয়াল নম্বরে যান'}
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>{lang === 'en' ? 'Next #' : 'পরের নং'}</span>
+                </button>
+              </div>
+            </div>
+            <input
+              type="text"
+              value={meta.ref}
+              onChange={(e) => {
+                setRefManualOverride(true);
+                setMeta({ ...meta, ref: e.target.value });
+              }}
+              placeholder={autoRefNo}
+              className="w-full px-3 py-2 text-sm font-mono-num rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
+
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+              {t(lang, 'sectionDept')}
+            </span>
+            <input
+              type="text"
+              value={meta.sec}
+              onChange={(e) => setMeta({ ...meta, sec: e.target.value })}
+              placeholder="Quality Control Department"
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </label>
+
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+              {t(lang, 'preparedBy')}
+            </span>
+            <select
+              value={meta.preparedById}
+              onChange={(e) => setMeta({ ...meta, preparedById: e.target.value })}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              {signatories.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.shortCode || deriveShortCode(s.name)})
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-400">
+              <span>{t(lang, 'gradeVerify')}:</span>
+              <select
+                value={grade}
+                onChange={(e) => onGradeChange(e.target.value)}
+                className="px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                {GRADE_NAMES.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {notice && (
+              <span className="text-xs font-medium text-red-600 dark:text-red-400">
+                {notice}
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleGenerate}
+            className="px-5 py-2.5 text-sm font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap"
+          >
+            {t(lang, 'generateCertBtn')}
+          </button>
+        </div>
+      </section>
+
+      {/* Official A4 Landscape Certificate Preview */}
+      {previewGenerated && groups.length > 0 && (
+        <section
+          ref={previewRef}
+          className="print-only-container bg-white text-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5"
+        >
+          <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <h3 className="text-base font-semibold text-slate-900">
+                {t(lang, 'previewTitle')}
+              </h3>
+              <span className="text-xs font-medium text-slate-500 font-mono-num">
+                ({pageChunks.length}{' '}
+                {lang === 'en'
+                  ? pageChunks.length === 1
+                    ? 'Page'
+                    : 'Pages'
+                  : 'পেইজ'}
+                )
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCompactMode((prev) => !prev)}
+                className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                  compactMode
+                    ? 'border-blue-600 bg-blue-50 text-blue-700'
+                    : 'border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {lang === 'en' ? 'Fit 1 Page (Compact)' : '১ পেইজে আঁটান (Compact)'}
+              </button>
+
+              {!compactMode && (
+                <select
+                  value={rowsPerPage}
+                  onChange={(e) => setRowsPerPage(Number(e.target.value))}
+                  className="px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-300 bg-white text-slate-800"
+                  aria-label="Rows per page"
+                >
+                  <option value={9}>
+                    {lang === 'en' ? '9 rows / page (~3 Heats)' : 'প্রতি পেইজে ৯ সারি (~৩ Heat)'}
+                  </option>
+                  <option value={12}>
+                    {lang === 'en' ? '12 rows / page (~4 Heats)' : 'প্রতি পেইজে ১২ সারি (~৪ Heat)'}
+                  </option>
+                  <option value={15}>
+                    {lang === 'en' ? '15 rows / page (~5 Heats)' : 'প্রতি পেইজে ১৫ সারি (~৫ Heat)'}
+                  </option>
+                </select>
+              )}
+
+              <button
+                type="button"
+                disabled={pdfDownloading}
+                onClick={handleDownloadPdf}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white transition-colors whitespace-nowrap"
+              >
+                {pdfDownloading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {pdfDownloading
+                    ? lang === 'en'
+                      ? 'Building PDF…'
+                      : 'PDF তৈরি হচ্ছে…'
+                    : t(lang, 'downloadPdfBtn')}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={pdfSharing}
+                onClick={handleShareWhatsAppPdf}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white transition-colors whitespace-nowrap"
+                title={
+                  lang === 'en'
+                    ? 'Share PDF directly via WhatsApp (mobile) or download & open WhatsApp Web (desktop)'
+                    : 'মোবাইলে সরাসরি WhatsApp-এ PDF শেয়ার করুন অথবা পিসিতে PDF ডাউনলোড করে WhatsApp খুলুন'
+                }
+              >
+                {pdfSharing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {pdfSharing
+                    ? lang === 'en'
+                      ? 'Preparing…'
+                      : 'প্রস্তুত হচ্ছে…'
+                    : lang === 'en'
+                    ? 'WhatsApp / Share PDF'
+                    : 'WhatsApp / PDF শেয়ার'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadHtml}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{t(lang, 'downloadHtmlBtn')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadExcel}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>{t(lang, 'downloadXlsxBtn')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handlePrint}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>{t(lang, 'printBtn')}</span>
+              </button>
+            </div>
+          </div>
+
+          {shareFallback && (
+            <div className="no-print rounded-lg border border-teal-200 bg-teal-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-teal-950">
+              <div className="space-y-0.5 min-w-0 flex-1">
+                <div className="font-semibold">
+                  {lang === 'en'
+                    ? `PDF downloaded: ${shareFallback.fileName}`
+                    : `PDF ডাউনলোড হয়েছে: ${shareFallback.fileName}`}
+                </div>
+                <p className="text-teal-800">
+                  {lang === 'en'
+                    ? 'Desktop browsers cannot attach files to WhatsApp automatically. Open WhatsApp below and drag/attach the downloaded PDF.'
+                    : 'পিসি ব্রাউজার সরাসরি WhatsApp-এ ফাইল অ্যাটাচ করতে দেয় না। নিচের বাটনে ক্লিক করে WhatsApp খুলে ডাউনলোড হওয়া PDF-টি ড্র্যাগ/অ্যাটাচ করে দিন।'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <a
+                  href={shareFallback.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-semibold transition-colors whitespace-nowrap"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{lang === 'en' ? 'Open WhatsApp' : 'WhatsApp খুলুন'}</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard
+                      ?.writeText(shareFallback.text)
+                      .then(() =>
+                        setShareFallback((prev) => (prev ? { ...prev, copied: true } : prev))
+                      )
+                      .catch(() => {});
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-300 bg-white hover:bg-teal-50 text-teal-900 font-medium transition-colors whitespace-nowrap"
+                >
+                  {shareFallback.copied ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {shareFallback.copied
+                      ? lang === 'en'
+                        ? 'Copied'
+                        : 'কপি হয়েছে'
+                      : lang === 'en'
+                      ? 'Copy Details'
+                      : 'তথ্য কপি করুন'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShareFallback(null)}
+                  className="p-1.5 rounded-md text-teal-700 hover:bg-teal-100"
+                  aria-label="Dismiss"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Hidden unified table for complete Excel (.xlsx) export across all pages */}
+          <table ref={certTableRef} className="hidden">
+            <thead>
+              <tr>
+                <th>SL. No.</th>
+                <th>Heat No.</th>
+                <th>Date of Testing</th>
+                <th>Nominal Dia, D (mm)</th>
+                <th>Nominal Area (mm2)</th>
+                <th>Actual Dia (mm)</th>
+                <th>Actual Mass (kg/m)</th>
+                <th>Yield Load (kN)</th>
+                <th>YS (MPa)</th>
+                <th>Tensile Load (kN)</th>
+                <th>TS (MPa)</th>
+                <th>TS/YS Ratio</th>
+                <th>Agt (%)</th>
+                <th>A (%)</th>
+                <th>Bend Test</th>
+                <th>Re-Bend Test</th>
+                <th>C</th>
+                <th>Si</th>
+                <th>Mn</th>
+                <th>P</th>
+                <th>S</th>
+                <th>CE</th>
+                <th>QC Remarks</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(() => {
+                let excelSl = 0;
+                return groups.flatMap((group) =>
+                  group.samples.map((s, idx) => {
+                    excelSl++;
+                    const derived = computeSampleDerived(s, calcConfig);
+                    const ratio = s.ys > 0 ? (s.ts / s.ys).toFixed(2) : '—';
+                    return (
+                      <tr key={`xl-${group.heat}-${s.dia ?? 'na'}-${idx}`}>
+                        <td>{excelSl}</td>
+                        <td>{group.heat}</td>
+                        <td>{formatDateDisplay(group.date)}</td>
+                        <td>{formatValue(s.dia)}</td>
+                        <td>{formatValue(derived.area, 2)}</td>
+                        <td>{formatValue(derived.actualDia, 2)}</td>
+                        <td>{formatValue(s.mass, 3)}</td>
+                        <td>{formatValue(derived.yieldLoad, 0)}</td>
+                        <td>{s.ys || '—'}</td>
+                        <td>{formatValue(derived.tensileLoad, 0)}</td>
+                        <td>{s.ts || '—'}</td>
+                        <td>{ratio}</td>
+                        <td>{formatValue(s.agt, 1)}</td>
+                        <td>{formatValue(s.a, 1)}</td>
+                        <td>Satisfactory</td>
+                        <td>Satisfactory</td>
+                        {CHEM_KEYS.map((k) => (
+                          <td key={k}>{formatValue(group.ch[k], 3)}</td>
+                        ))}
+                        <td>PASS</td>
+                      </tr>
+                    );
+                  })
+                );
+              })()}
+            </tbody>
+          </table>
+
+          {/* Paginated A4 Landscape Paper Sheets */}
+          <div className="space-y-8 print:space-y-0">
+            {pageChunks.map((chunk, pageIndex) => {
+              const totalPages = pageChunks.length;
+              const isLastPage = pageIndex === totalPages - 1;
+              let pageSl = chunk.startSl;
+
+              return (
+                <div
+                  key={`page-${pageIndex}`}
+                  className={`cert-page space-y-2 text-slate-900 leading-snug ${
+                    compactMode ? 'text-[10px]' : 'text-[11px]'
+                  } ${
+                    pageIndex < totalPages - 1
+                      ? 'pb-6 border-b-2 border-dashed border-slate-200 print:pb-0 print:border-b-0'
+                      : ''
+                  }`}
+                >
+                  {/* Header with Top-Right Logo */}
+                  <div
+                    className={`relative text-center pb-1 ${
+                      compactMode ? 'min-h-[44px]' : 'min-h-[56px]'
+                    }`}
+                  >
+                    {letterhead.logo && (
+                      <img
+                        src={letterhead.logo}
+                        alt="Organization Logo"
+                        referrerPolicy="no-referrer"
+                        className={`sm:absolute sm:right-0 sm:top-0 mx-auto mb-2 sm:mb-0 object-contain ${
+                          compactMode ? 'max-h-11 max-w-28' : 'max-h-14 max-w-32'
+                        }`}
+                      />
+                    )}
+                    <div
+                      className={`font-bold text-slate-900 ${
+                        compactMode ? 'text-sm' : 'text-base'
+                      }`}
+                    >
+                      {letterhead.name}
+                    </div>
+                    <div className="text-[11px] text-slate-700">
+                      {letterhead.addr}
+                      {letterhead.contact ? ` · ${letterhead.contact}` : ''}
+                    </div>
+                    {sectionTitle && (
+                      <div className="text-xs font-bold text-slate-900 mt-0.5">
+                        {sectionTitle}
+                      </div>
+                    )}
+                    <div className="text-xs font-bold text-slate-900 underline mt-1">
+                      Manufacturer Test Certificate (MTC)
+                    </div>
+                  </div>
+
+                  {/* Delivery & Party Metadata */}
+                  <div
+                    className={`flex flex-wrap justify-between gap-4 font-semibold ${
+                      compactMode ? 'text-[10px]' : 'text-[11px]'
+                    }`}
+                  >
+                    <div className="space-y-0.5">
+                      <div>Party Name: {meta.party || '—'}</div>
+                      <div>Delivery Address: {meta.addr || '—'}</div>
+                      <div>Delivery No.: {meta.dno || '—'}</div>
+                    </div>
+                    <div className="space-y-0.5 sm:text-right">
+                      <div>
+                        Ref No.: {meta.ref || '—'}
+                        {totalPages > 1 ? ` (Page ${pageIndex + 1} of ${totalPages})` : ''}
+                      </div>
+                      <div>Transport No.: {meta.tno || '—'}</div>
+                      <div>Date of Delivery: {formatDateDisplay(meta.ddate)}</div>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`flex flex-wrap justify-between gap-2 font-bold ${
+                      compactMode ? 'text-[10px]' : 'text-[11px]'
+                    }`}
+                  >
+                    <span>
+                      Tensile, Bend, Re-Bend &amp; Chemical Composition Test Results of Ribbed Bars
+                    </span>
+                    <span>
+                      Frog Mark: GPH / {grade}
+                      {diametersText ? ` ${diametersText}` : ''}
+                    </span>
+                  </div>
+
+                  {/* 23-Column Certificate Data Table */}
+                  <div className="overflow-x-auto">
+                    <table
+                      className={`w-full border-collapse font-mono-num text-center ${
+                        compactMode ? 'text-[8.5px]' : 'text-[9.5px]'
+                      }`}
+                    >
+                      <thead>
+                        <tr className="bg-slate-100">
+                          <th rowSpan={2} className="border border-slate-600 px-1 py-1 min-w-[28px]">
+                            SL.
+                            <br />
+                            No.
+                          </th>
+                          <th rowSpan={2} className="border border-slate-600 px-2 py-1 min-w-[78px] whitespace-nowrap">
+                            Heat No.
+                          </th>
+                          <th rowSpan={2} className="border border-slate-600 px-2 py-1 min-w-[74px] whitespace-nowrap">
+                            Date of Testing
+                          </th>
+                          <th colSpan={13} className="border border-slate-600 px-1 py-1">
+                            Mechanical Properties
+                          </th>
+                          <th colSpan={6} className="border border-slate-600 px-1 py-1">
+                            Chemical Composition
+                          </th>
+                          <th rowSpan={2} className="border border-slate-600 px-1.5 py-1">
+                            QC Remarks
+                          </th>
+                        </tr>
+                        <tr className="bg-slate-100">
+                          <th className="border border-slate-600 px-1 py-1">Nominal Dia, D</th>
+                          <th className="border border-slate-600 px-1 py-1">Nominal Area</th>
+                          <th className="border border-slate-600 px-1 py-1">Actual Dia</th>
+                          <th className="border border-slate-600 px-1 py-1">Actual Mass</th>
+                          <th className="border border-slate-600 px-1 py-1">Yield Load</th>
+                          <th className="border border-slate-600 px-1 py-1">YS</th>
+                          <th className="border border-slate-600 px-1 py-1">Tensile Load</th>
+                          <th className="border border-slate-600 px-1 py-1">TS</th>
+                          <th className="border border-slate-600 px-1 py-1">TS/YS Ratio</th>
+                          <th className="border border-slate-600 px-1 py-1">
+                            %Elongation Max Force, A<sub>gt</sub>
+                          </th>
+                          <th className="border border-slate-600 px-1 py-1">
+                            %Elongation After Fracture, A
+                          </th>
+                          <th className="border border-slate-600 px-1 py-1">Bend Test</th>
+                          <th className="border border-slate-600 px-1 py-1">Re-Bend Test</th>
+                          <th className="border border-slate-600 px-1 py-1">C</th>
+                          <th className="border border-slate-600 px-1 py-1">Si</th>
+                          <th className="border border-slate-600 px-1 py-1">Mn</th>
+                          <th className="border border-slate-600 px-1 py-1">P</th>
+                          <th className="border border-slate-600 px-1 py-1">S</th>
+                          <th className="border border-slate-600 px-1 py-1">CE</th>
+                        </tr>
+                        <tr className="bg-slate-50">
+                          <th colSpan={3} className="border border-slate-600 px-1 py-0.5" />
+                          <th className="border border-slate-600 px-1 py-0.5">(mm)</th>
+                          <th className="border border-slate-600 px-1 py-0.5">(mm²)</th>
+                          <th className="border border-slate-600 px-1 py-0.5">(mm)</th>
+                          <th className="border border-slate-600 px-1 py-0.5">(kg/m)</th>
+                          <th className="border border-slate-600 px-1 py-0.5">(kN)</th>
+                          <th className="border border-slate-600 px-1 py-0.5">(MPa)</th>
+                          <th className="border border-slate-600 px-1 py-0.5">(kN)</th>
+                          <th className="border border-slate-600 px-1 py-0.5">(MPa)</th>
+                          <th className="border border-slate-600 px-1 py-0.5" />
+                          <th className="border border-slate-600 px-1 py-0.5">(GL=200 mm)</th>
+                          <th className="border border-slate-600 px-1 py-0.5">(GL=5D)</th>
+                          <th className="border border-slate-600 px-1 py-0.5" />
+                          <th className="border border-slate-600 px-1 py-0.5" />
+                          <th className="border border-slate-600 px-1 py-0.5">%</th>
+                          <th className="border border-slate-600 px-1 py-0.5">%</th>
+                          <th className="border border-slate-600 px-1 py-0.5">%</th>
+                          <th className="border border-slate-600 px-1 py-0.5">%</th>
+                          <th className="border border-slate-600 px-1 py-0.5">%</th>
+                          <th className="border border-slate-600 px-1 py-0.5">%</th>
+                          <th className="border border-slate-600 px-1 py-0.5" />
+                        </tr>
+                        <tr className="bg-slate-50">
+                          <th colSpan={5} className="border border-slate-600 px-1 py-1">
+                            Requirement as per Standard (BDS ISO 6935-2:2021):
+                          </th>
+                          <th className="border border-slate-600 px-1 py-1" />
+                          <th className="border border-slate-600 px-1 py-1" />
+                          <th className="border border-slate-600 px-1 py-1" />
+                          <th className="border border-slate-600 px-1 py-1">
+                            {spec.ys[0]}
+                            {spec.ys[1] ? `–${spec.ys[1]}` : ' min.'}
+                          </th>
+                          <th className="border border-slate-600 px-1 py-1" />
+                          <th className="border border-slate-600 px-1 py-1">
+                            {spec.tsMin != null ? `${spec.tsMin} min.` : '—'}
+                          </th>
+                          <th className="border border-slate-600 px-1 py-1">
+                            {spec.r.toFixed(2)} min.
+                          </th>
+                          <th className="border border-slate-600 px-1 py-1">{spec.agt} min.</th>
+                          <th className="border border-slate-600 px-1 py-1">{spec.a} min.</th>
+                          <th className="border border-slate-600 px-1 py-1" />
+                          <th className="border border-slate-600 px-1 py-1" />
+                          {CHEM_KEYS.map((k) => (
+                            <th key={k} className="border border-slate-600 px-1 py-1">
+                              {spec.ch[k] != null ? `${spec.ch[k]} max.` : '—'}
+                            </th>
+                          ))}
+                          <th className="border border-slate-600 px-1 py-1" />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {chunk.groups.map((group, gIdx) => {
+                          const rowSpan = group.samples.length;
+                          const agtFirst =
+                            group.samples.find((s) => s.agt != null)?.agt ?? null;
+                          const aFirst =
+                            group.samples.find((s) => s.a != null)?.a ?? null;
+
+                          return group.samples.map((s, idx) => {
+                            pageSl++;
+                            const derived = computeSampleDerived(s, calcConfig);
+                            const ratio = s.ys > 0 ? (s.ts / s.ys).toFixed(2) : '—';
+                            const cellPad = compactMode ? 'px-1 py-0.5' : 'px-1 py-1';
+
+                            return (
+                              <tr key={`${group.heat}-${gIdx}-${idx}`}>
+                                <td className={`border border-slate-500 ${cellPad}`}>
+                                  {pageSl}
+                                </td>
+                                {idx === 0 && (
+                                  <td
+                                    rowSpan={rowSpan}
+                                    className={`border border-slate-500 px-2 min-w-[78px] whitespace-nowrap ${
+                                      compactMode ? 'py-0.5' : 'py-1'
+                                    } font-bold`}
+                                  >
+                                    {group.heat}
+                                  </td>
+                                )}
+                                {idx === 0 && (
+                                  <td
+                                    rowSpan={rowSpan}
+                                    className={`border border-slate-500 px-2 min-w-[74px] whitespace-nowrap ${
+                                      compactMode ? 'py-0.5' : 'py-1'
+                                    }`}
+                                  >
+                                    {formatDateDisplay(group.date)}
+                                  </td>
+                                )}
+                                <td className={`border border-slate-500 ${cellPad}`}>
+                                  {formatValue(s.dia)}
+                                </td>
+                                <td className={`border border-slate-500 ${cellPad}`}>
+                                  {formatValue(derived.area, 2)}
+                                </td>
+                                <td className={`border border-slate-500 ${cellPad}`}>
+                                  {formatValue(derived.actualDia, 2)}
+                                </td>
+                                <td className={`border border-slate-500 ${cellPad}`}>
+                                  {formatValue(s.mass, 3)}
+                                </td>
+                                <td className={`border border-slate-500 ${cellPad}`}>
+                                  {formatValue(derived.yieldLoad, 0)}
+                                </td>
+                                <td className={`border border-slate-500 ${cellPad}`}>
+                                  {s.ys || '—'}
+                                </td>
+                                <td className={`border border-slate-500 ${cellPad}`}>
+                                  {formatValue(derived.tensileLoad, 0)}
+                                </td>
+                                <td className={`border border-slate-500 ${cellPad}`}>
+                                  {s.ts || '—'}
+                                </td>
+                                <td className={`border border-slate-500 ${cellPad}`}>
+                                  {ratio}
+                                </td>
+                                {group.mergeAgt ? (
+                                  idx === 0 && (
+                                    <td
+                                      rowSpan={rowSpan}
+                                      className={`border border-slate-500 ${cellPad}`}
+                                    >
+                                      {formatValue(agtFirst, 1)}
+                                    </td>
+                                  )
+                                ) : (
+                                  <td className={`border border-slate-500 ${cellPad}`}>
+                                    {formatValue(s.agt, 1)}
+                                  </td>
+                                )}
+                                {group.mergeA ? (
+                                  idx === 0 && (
+                                    <td
+                                      rowSpan={rowSpan}
+                                      className={`border border-slate-500 ${cellPad}`}
+                                    >
+                                      {formatValue(aFirst, 1)}
+                                    </td>
+                                  )
+                                ) : (
+                                  <td className={`border border-slate-500 ${cellPad}`}>
+                                    {formatValue(s.a, 1)}
+                                  </td>
+                                )}
+                                <td className={`border border-slate-500 ${cellPad}`}>
+                                  Satisfactory
+                                </td>
+                                <td className={`border border-slate-500 ${cellPad}`}>
+                                  Satisfactory
+                                </td>
+                                {idx === 0 &&
+                                  CHEM_KEYS.map((k) => (
+                                    <td
+                                      key={k}
+                                      rowSpan={rowSpan}
+                                      className={`border border-slate-500 ${cellPad}`}
+                                    >
+                                      {formatValue(group.ch[k], 3)}
+                                    </td>
+                                  ))}
+                                {idx === 0 && (
+                                  <td
+                                    rowSpan={rowSpan}
+                                    className={`border border-slate-500 px-1.5 ${
+                                      compactMode ? 'py-0.5' : 'py-1'
+                                    } font-bold`}
+                                  >
+                                    PASS
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          });
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {isLastPage ? (
+                    <>
+                      {/* Certification Box + Technical Notes + Tables 2,8,9 */}
+                      <div className="border border-slate-700 mt-2">
+                        <div
+                          className={`px-2 text-center font-bold border-b border-slate-700 ${
+                            compactMode ? 'py-1 text-[9px]' : 'py-1.5 text-[10px]'
+                          }`}
+                        >
+                          This is to certify that Tensile properties, Bending, Re-Bending
+                          Properties &amp; Chemical Composition Test Results of above mentioned
+                          Ribbed Bars conform to the requirements of BDS ISO 6935-2:2021 (Steel
+                          Grade {grade})
+                          {spec.certExtra ? ` ${spec.certExtra}` : ''}.
+                        </div>
+                        <div className="grid grid-cols-1 lg:grid-cols-12">
+                          <div
+                            className={`lg:col-span-5 space-y-1 border-b lg:border-b-0 lg:border-r border-slate-700 flex flex-col justify-between ${
+                              compactMode ? 'p-1.5 text-[8.5px]' : 'p-2 text-[9.5px]'
+                            }`}
+                          >
+                            <div className="font-bold">
+                              Strength is based on nominal cross-sectional area.
+                            </div>
+                            <div>
+                              Conversion factor : 1 N/mm² = 1 MPa = 145 psi = 10.197 kg/cm²
+                            </div>
+                            <div>CE = C + Mn/6 + (Cr+Mo+V)/5 + (Cu+Ni)/15</div>
+                            <div className="font-bold">
+                              Manufacturing Route:{' '}
+                              {letterhead.manufacturingRoute ||
+                                'QEAF → LRF → CCM → DHR / WBF → QST'}
+                            </div>
+                          </div>
+                          <div className="lg:col-span-7 overflow-x-auto">
+                            <table
+                              className={`w-full border-collapse font-mono-num text-center ${
+                                compactMode ? 'text-[7.5px]' : 'text-[8.5px]'
+                              }`}
+                            >
+                              <thead>
+                                <tr className="bg-slate-50">
+                                  <th
+                                    colSpan={11}
+                                    className="border-b border-slate-300 px-1 py-1 font-bold"
+                                  >
+                                    BDS ISO 6935-2:2021 Standard (Tables - 2,8,9: Nominal Mass
+                                    per Unit Length, Permissible Deviations &amp; Mandrel
+                                    Diameters used for Bend and Re-bend Test)
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                <tr>
+                                  <td className="border-b border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
+                                    Nominal Diameter, D (mm)
+                                  </td>
+                                  {BDS_ISO_TABLES_2_8_9.diameters.map((d) => (
+                                    <td
+                                      key={d}
+                                      className="border-b border-r last:border-r-0 border-slate-300 px-1 py-0.5 font-bold"
+                                    >
+                                      {d}
+                                    </td>
+                                  ))}
+                                </tr>
+                                <tr>
+                                  <td className="border-b border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
+                                    Nominal Mass per Unit Length, (kg/m)
+                                  </td>
+                                  {BDS_ISO_TABLES_2_8_9.nominalMass.map((m, i) => (
+                                    <td
+                                      key={i}
+                                      className="border-b border-r last:border-r-0 border-slate-300 px-1 py-0.5"
+                                    >
+                                      {m}
+                                    </td>
+                                  ))}
+                                </tr>
+                                <tr>
+                                  <td className="border-b border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
+                                    Permissible Deviation (%)
+                                  </td>
+                                  {BDS_ISO_TABLES_2_8_9.deviation.map((v, i) => (
+                                    <td
+                                      key={i}
+                                      className="border-b border-r last:border-r-0 border-slate-300 px-1 py-0.5"
+                                    >
+                                      {v}
+                                    </td>
+                                  ))}
+                                </tr>
+                                <tr>
+                                  <td className="border-b border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
+                                    Mandrel Diameter (mm) for Bend Test
+                                  </td>
+                                  {BDS_ISO_TABLES_2_8_9.bendMandrel.map((v, i) => (
+                                    <td
+                                      key={i}
+                                      className="border-b border-r last:border-r-0 border-slate-300 px-1 py-0.5"
+                                    >
+                                      {v}
+                                    </td>
+                                  ))}
+                                </tr>
+                                <tr>
+                                  <td className="border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
+                                    Mandrel Diameter (mm) for Re-Bend Test
+                                  </td>
+                                  {BDS_ISO_TABLES_2_8_9.rebendMandrel.map((v, i) => (
+                                    <td
+                                      key={i}
+                                      className="border-r last:border-r-0 border-slate-300 px-1 py-0.5"
+                                    >
+                                      {v}
+                                    </td>
+                                  ))}
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 3-Column Signature & Center Stamp Footer */}
+                      <div
+                        className={`grid grid-cols-3 items-end gap-4 ${
+                          compactMode ? 'pt-2' : 'pt-4'
+                        }`}
+                      >
+                        <div className="text-left text-[10px] font-bold">
+                          {leftSignatory?.signature ? (
+                            <img
+                              src={leftSignatory.signature}
+                              alt={leftSignatory.name}
+                              referrerPolicy="no-referrer"
+                              className={`object-contain mb-1 ${
+                                compactMode ? 'max-h-8 max-w-28' : 'max-h-11 max-w-32'
+                              }`}
+                            />
+                          ) : (
+                            <div className={compactMode ? 'h-6' : 'h-10'} />
+                          )}
+                          <div>{leftSignatory?.title || 'Shift In-Charge, QC'}</div>
+                          <div>{leftSignatory?.company || 'GPH Ispat Ltd.'}</div>
+                        </div>
+
+                        <div
+                          className={`text-center text-[#5B4BB7] font-bold leading-snug ${
+                            compactMode ? 'text-[10.5px]' : 'text-xs'
+                          }`}
+                        >
+                          {centerLines.map((line, i) => (
+                            <div key={i}>{line}</div>
+                          ))}
+                        </div>
+
+                        <div className="text-right text-[10px] font-bold">
+                          {rightSignatory.signature ? (
+                            <img
+                              src={rightSignatory.signature}
+                              alt={rightSignatory.title}
+                              referrerPolicy="no-referrer"
+                              className={`object-contain ml-auto mb-1 ${
+                                compactMode ? 'max-h-8 max-w-28' : 'max-h-11 max-w-32'
+                              }`}
+                            />
+                          ) : (
+                            <div className={compactMode ? 'h-6' : 'h-10'} />
+                          )}
+                          <div>{rightSignatory.title || 'Dy Manager, QC'}</div>
+                          <div>{rightSignatory.company || 'GPH Ispat Ltd.'}</div>
+                        </div>
+                      </div>
+
+                      {letterhead.footer && (
+                        <div className="text-center text-[10px] text-slate-600 pt-2 border-t border-slate-200">
+                          {letterhead.footer}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="text-right text-[10px] font-semibold text-slate-500 pt-2">
+                      Page {pageIndex + 1} of {totalPages} — Continued on next page…
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

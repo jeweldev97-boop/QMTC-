@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GPH Ispat | MTC Certificate System</title>
+<style>
+:root{--navy:#102b46;--blue:#1769aa;--teal:#0e8b83;--line:#d7e0e8;--muted:#637487;--bg:#f2f6fa;--red:#b42318}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);font:14px/1.45 "Segoe UI",Arial,sans-serif;color:#1c2c3b}
+header{background:linear-gradient(115deg,#102b46,#1769aa);color:#fff;padding:22px max(20px,calc((100% - 1420px)/2));display:flex;justify-content:space-between;align-items:center;gap:20px}
+header h1{margin:0;font-size:23px;letter-spacing:.3px}header p{margin:4px 0 0;color:#d9e8f5}
+.wrap{max-width:1420px;margin:22px auto;padding:0 18px}.toolbar{display:flex;gap:9px;flex-wrap:wrap;margin-bottom:16px}
+button{border:0;border-radius:7px;padding:10px 15px;font-weight:650;cursor:pointer;background:var(--blue);color:white}
+button.secondary{background:#e7eef5;color:#173b5b}button.green{background:var(--teal)}button.danger{background:#fff0ef;color:var(--red);padding:6px 9px}
+.tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:16px}.tab{background:#e8eef4;color:#38536a;border-radius:7px 7px 0 0}.tab.active{background:var(--navy);color:#fff}
+.panel{background:#fff;border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:17px;box-shadow:0 3px 12px #183a5510}
+h2{font-size:17px;margin:0 0 14px;color:var(--navy)}h3{font-size:14px;color:var(--blue);margin:16px 0 9px}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(160px,1fr));gap:12px}
+label{display:block;font-size:12px;color:var(--muted);font-weight:650;margin-bottom:5px}
+input,select,textarea{width:100%;border:1px solid #cbd6e0;border-radius:6px;padding:9px 10px;font:inherit;background:#fff;color:#172b3d}
+input:focus,select:focus{outline:2px solid #b9daf5;border-color:var(--blue)}
+.table-wrap{overflow:auto;border:1px solid var(--line);border-radius:8px}
+table{border-collapse:collapse;width:100%;min-width:1180px;font-size:12px}
+th{background:#eaf1f7;color:#24445f;position:sticky;top:0;z-index:1}
+th,td{border:1px solid #dce4eb;padding:6px;text-align:center;white-space:nowrap}
+td input{min-width:75px;padding:6px 5px;text-align:center;font-size:12px}
+td .wide{min-width:115px} .smallnote{font-size:12px;color:var(--muted);margin-top:8px}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:16px}.kpi{background:#f3f8fc;border:1px solid #dce8f1;padding:12px;border-radius:8px}.kpi b{display:block;font-size:18px;color:var(--navy)}
+#certificate{background:#fff;padding:28px;border:1px solid #cbd5df;max-width:100%;overflow:auto}
+.cert-head{text-align:center;border-bottom:2px solid #1c3348;padding-bottom:12px}.cert-head h2{font-size:22px;margin:0;color:#152d43}.cert-head p{margin:3px}
+.cert-meta{display:grid;grid-template-columns:1fr 1fr;gap:6px 24px;margin:13px 0}
+.cert-table{min-width:1100px;font-size:10px}.cert-table th{position:static;background:#e8edf2}
+.cert-foot{font-size:11px;margin-top:14px}.signatures{display:flex;justify-content:space-between;margin-top:48px;text-align:center}
+.signatures div{border-top:1px solid #333;width:190px;padding-top:6px}
+.hidden{display:none!important}.status{font-size:12px;color:var(--muted);margin-left:auto;align-self:center}
+@media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(130px,1fr))}.kpis{grid-template-columns:repeat(2,1fr)}header{align-items:flex-start;flex-direction:column}}
+@media(max-width:520px){.grid{grid-template-columns:1fr}.wrap{padding:0 10px}.panel{padding:12px}header{padding:18px}.cert-meta{grid-template-columns:1fr}}
+@media print{body{background:#fff}.no-print,header,.tabs{display:none!important}.wrap{max-width:none;margin:0;padding:0}.panel{border:0;box-shadow:none;padding:0;margin:0}#certificate{border:0;padding:0}#certificate table{font-size:8px}.cert-table th,.cert-table td{padding:3px}.signatures{margin-top:35px}}
+</style>
+</head>
+<body>
+<header><div><h1>GPH ISPAT LTD. — MTC CERTIFICATE SYSTEM</h1><p>Material Test Certificate · BDS ISO 6935-2:2021</p></div><div>QC / QA Department</div></header>
+<div class="wrap">
+<div class="toolbar no-print">
+<button onclick="showTab('input')" class="tab active" id="tab-input">Data Entry</button>
+<button onclick="showTab('certificate')" class="tab" id="tab-certificate">MTC Preview</button>
+<button class="secondary" onclick="addRow()">＋ Add Test Row</button>
+<button class="green" onclick="saveData()">Save in Browser</button>
+<button class="secondary" onclick="loadData()">Load Saved</button>
+<button onclick="window.print()">Print / Save PDF</button>
+<span class="status" id="status">Ready · Local browser storage</span>
+</div>
+<section id="inputPanel">
+<div class="panel">
+<h2>1. Certificate & Delivery Information</h2>
+<div class="grid">
+<div><label>Steel Grade / Frog Mark</label><select id="grade" onchange="updateGrade()"><option>B500CWR</option><option selected>B500DWR</option><option>B600C-R</option><option>B600D-R</option><option>B420DWR</option></select></div>
+<div><label>Party Name</label><input id="party" placeholder="Customer / Party name"></div>
+<div><label>Delivery Address</label><input id="address" placeholder="Delivery address"></div>
+<div><label>Delivery No.</label><input id="delivery" placeholder="Delivery number"></div>
+<div><label>Reference No.</label><input id="ref" placeholder="GPH-ISPAT/QC/..."></div>
+<div><label>Transport No.</label><input id="transport" placeholder="Vehicle / Transport no."></div>
+<div><label>Date of Delivery</label><input id="deliveryDate" type="date"></div>
+<div><label>Prepared By</label><select id="prepared"><option>Md. Bokhtiar Hossen</option><option>Tushar Chandra Das</option><option>Md. Saad Adnan Aupi</option><option>Rakib Hasan</option></select></div>
+</div>
+</div>
+<div class="panel">
+<h2>2. Test Results — Mechanical & Chemical Properties</h2>
+<div class="kpis"><div class="kpi">Test rows<b id="rowCount">1</b></div><div class="kpi">Average YS (MPa)<b id="avgYS">—</b></div><div class="kpi">Average TS (MPa)<b id="avgTS">—</b></div><div class="kpi">Average TS/YS<b id="avgRatio">—</b></div></div>
+<div class="table-wrap"><table id="tests"><thead><tr>
+<th>SL</th><th>Heat No.</th><th>Testing Date</th><th>Dia (mm)</th><th>Qty (MT)</th><th>Actual Mass (kg/m)</th><th>YS (MPa)</th><th>TS (MPa)</th><th>TS/YS</th><th>Agt %</th><th>A %</th><th>C %</th><th>Si %</th><th>Mn %</th><th>P %</th><th>S %</th><th>CE %</th><th>QC Remarks</th><th></th>
+</tr></thead><tbody id="testBody"></tbody></table></div>
+<p class="smallnote">Actual diameter is estimated from measured unit mass using √(mass) × 12.74. CE is calculated as C + Mn/6 + (Cr+Mo+V)/5 + (Cu+Ni)/15; this form includes the workbook's available C, Mn, Si, P and S fields only, so CE should be entered/verified from the laboratory result.</p>
+</div>
+<div class="panel">
+<h2>3. Standard Requirement — Selected Grade</h2>
+<div class="table-wrap"><table style="min-width:700px"><thead><tr><th>YS (MPa)</th><th>TS/YS</th><th>Agt (%)</th><th>A (%)</th><th>C max (%)</th><th>Si max (%)</th><th>Mn max (%)</th><th>P max (%)</th><th>S max (%)</th><th>CE max</th></tr></thead><tbody id="standardRow"></tbody></table></div>
+<p class="smallnote">Requirements shown here are transcribed from the uploaded workbook's “Data Table” sheet. Confirm the applicable standard and grade before issuing a certificate.</p>
+</div>
+</section>
+<section id="certificatePanel" class="hidden">
+<div id="certificate">
+<div class="cert-head"><h2>GPH ISPAT LTD.</h2><p>Material Test Certificate</p><p>Tensile, Bend / Re-Bend & Chemical Composition Test Results of Ribbed Bars</p></div>
+<div class="cert-meta" id="certMeta"></div>
+<div class="table-wrap"><table class="cert-table"><thead><tr><th>SL</th><th>Heat No.</th><th>Testing Date</th><th>Dia (mm)</th><th>Qty (MT)</th><th>Mass (kg/m)</th><th>YS (MPa)</th><th>TS (MPa)</th><th>TS/YS</th><th>Agt %</th><th>A %</th><th>Bend</th><th>Re-Bend</th><th>C %</th><th>Si %</th><th>Mn %</th><th>P %</th><th>S %</th><th>CE %</th><th>QC Remarks</th></tr></thead><tbody id="certRows"></tbody></table></div>
+<p style="margin-top:16px;font-size:12px" id="certStatement"></p>
+<div class="cert-foot"><p>Strength is based on nominal cross-sectional area.</p><p>Conversion factor: 1 N/mm² = 1 MPa = 145 psi = 10.197 kg/cm²</p><p>CE = C + Mn/6 + (Cr+Mo+V)/5 + (Cu+Ni)/15</p><p>Manufacturing Route: QEAF → LRF → CCM → DHR / WBF → QST</p></div>
+<div class="signatures"><div>Shift In-Charge, QC<br>GPH Ispat Ltd.</div><div>In-Charge, QC<br>GPH Ispat Ltd.</div></div>
+</div>
+</section>
+</div>
+<script>
+const standards={
+'B500CWR':['500 min.',1.15,7,14,.24,.65,1.66,.058,.058,.55],
+'B500DWR':['500–650',1.25,8,13,.35,.60,1.88,.048,.048,.66],
+'B600C-R':['600 min.',1.15,7,10,'—','—','—',.07,.07,'—'],
+'B600D-R':['600–720',1.25,8,10,.40,.60,1.88,.048,.048,.72],
+'B420DWR':['420–546',1.25,8,16,.33,.60,1.56,.048,.048,.71]
+};
+const $=id=>document.getElementById(id);
+function field(key,placeholder='',type='number'){return `<input data-k="${key}" type="${type}" ${type==='number'?'step="any"':''} placeholder="${placeholder}" oninput="recalc()">`}
+function addRow(data={}){
+ const tr=document.createElement('tr'), idx=$('testBody').children.length+1;
+ const keys=['heat','date','dia','qty','mass','ys','ts','agt','elong','c','si','mn','p','s','ce','remarks'];
+ const types=['text','date','number','number','number','number','number','number','number','number','number','number','number','number','number','text'];
+ let cells=`<td>${idx}</td>`;
+ keys.forEach((k,i)=>cells+=`<td>${field(k,data[k]??'',types[i])}</td>`);
+ cells+=`<td><button class="danger" onclick="this.closest('tr').remove();renumber()">✕</button></td>`;
+ tr.innerHTML=cells;$('testBody').appendChild(tr);recalc();
+}
+function val(tr,k){return tr.querySelector(`[data-k="${k}"]`)?.value||''}
+function fmt(x){return Number.isFinite(x)?x.toFixed(2):'—'}
+function renumber(){[...$('testBody').rows].forEach((r,i)=>r.cells[0].textContent=i+1);recalc()}
+function updateGrade(){
+ const s=standards[$('grade').value];$('standardRow').innerHTML='<tr>'+s.map(x=>`<td>${x}</td>`).join('')+'</tr>';renderCert();
+}
+function recalc(){
+ const rows=[...$('testBody').rows];$('rowCount').textContent=rows.length;
+ let ys=[],ts=[],ratios=[];
+ rows.forEach((r,i)=>{
+  const mass=+val(r,'mass'), y=+val(r,'ys'), t=+val(r,'ts');
+  const dia=+val(r,'dia');
+  if(mass>0&&!dia){const d=mass**.5*12.74;r.querySelector('[data-k="dia"]').placeholder=fmt(d)}
+  if(y>0)ys.push(y);if(t>0)ts.push(t);if(y>0&&t>0)ratios.push(t/y);
+ });
+ const mean=a=>a.length?fmt(a.reduce((x,y)=>x+y,0)/a.length):'—';
+ $('avgYS').textContent=mean(ys);$('avgTS').textContent=mean(ts);$('avgRatio').textContent=mean(ratios);renderCert();
+}
+function renderCert(){
+ const g=$('grade').value, rows=[...$('testBody').rows];
+ const labels=[['Party Name','party'],['Delivery Address','address'],['Delivery No.','delivery'],['Reference No.','ref'],['Transport No.','transport'],['Steel Grade','grade'],['Date of Delivery','deliveryDate'],['Prepared By','prepared']];
+ $('certMeta').innerHTML=labels.map(([l,id])=>`<div><b>${l}:</b> ${$(id).value||'—'}</div>`).join('');
+ $('certRows').innerHTML=rows.map((r,i)=>{
+  const dia=val(r,'dia')|| (val(r,'mass')?fmt(Math.sqrt(+val(r,'mass'))*12.74):'');
+  const ratio=(+val(r,'ys')>0&&+val(r,'ts')>0)?fmt(+val(r,'ts')/+val(r,'ys')):'';
+  const cols=[i+1,'heat','date',dia,'qty','mass','ys','ts',ratio,'agt','elong',null,null,'c','si','mn','p','s','ce','remarks'];
+  return '<tr>'+cols.map(k=>`<td>${k===null?'—':(typeof k==='number'?k:(k==='date'&&val(r,k)?val(r,k):val(r,k)))}</td>`).join('')+'</tr>';
+ }).join('');
+ $('certStatement').textContent=`This is to certify that the test results of the above mentioned Ribbed Bars conform to the requirements of BDS ISO 6935-2:2021 (Steel Grade ${g}).`;
+}
+function showTab(which){
+ $('inputPanel').classList.toggle('hidden',which!=='input');$('certificatePanel').classList.toggle('hidden',which!=='certificate');
+ $('tab-input').classList.toggle('active',which==='input');$('tab-certificate').classList.toggle('active',which==='certificate');
+ if(which==='certificate')renderCert();
+}
+function snapshot(){
+ const meta={};['grade','party','address','delivery','ref','transport','deliveryDate','prepared'].forEach(k=>meta[k]=$(k).value);
+ const rows=[...$('testBody').rows].map(r=>Object.fromEntries([...r.querySelectorAll('[data-k]')].map(e=>[e.dataset.k,e.value])));
+ return {meta,rows};
+}
+function saveData(){localStorage.setItem('gphMTCData',JSON.stringify(snapshot()));$('status').textContent='Saved on this browser';}
+function loadData(){
+ const d=JSON.parse(localStorage.getItem('gphMTCData')||'null');if(!d){$('status').textContent='No saved data found';return}
+ Object.entries(d.meta).forEach(([k,v])=>$(k).value=v);$('testBody').innerHTML='';d.rows.forEach(r=>addRow(r));updateGrade();$('status').textContent='Saved data loaded';
+}
+['grade','party','address','delivery','ref','transport','deliveryDate','prepared'].forEach(k=>$(k).addEventListener('input',renderCert));
+addRow();updateGrade();
+</script>
+</body></html>

@@ -1,0 +1,162 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true;
+    }
+
+    function userEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isValidEmailId(id) {
+      return id is string
+        && id.size() >= 5
+        && id.size() <= 160
+        && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && userEmail() == 'aisomoy7@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedUser()
+        && exists(/databases/$(database)/documents/allowlist/$(userEmail()))
+        && get(/databases/$(database)/documents/allowlist/$(userEmail())).data.role == 'admin'
+        && get(/databases/$(database)/documents/allowlist/$(userEmail())).data.active == true
+      );
+    }
+
+    function isValidAllowlistUser(data, emailId) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'active', 'addedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'displayName', 'role', 'active', 'addedBy', 'notes', 'createdAt', 'updatedAt'])
+        && data.email is string
+        && data.email == emailId
+        && isValidEmailId(data.email)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 100
+        && data.role is string
+        && data.role in ['admin', 'operator']
+        && data.active is bool
+        && data.addedBy is string
+        && data.addedBy.size() >= 1
+        && data.addedBy.size() <= 160
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccessRequest(data, emailId) {
+      return data.keys().hasAll(['email', 'uid', 'displayName', 'status', 'requestedAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'uid', 'displayName', 'status', 'note', 'requestedAt', 'updatedAt'])
+        && data.email is string
+        && data.email == emailId
+        && isValidEmailId(data.email)
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 100
+        && data.status is string
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && data.requestedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Connection probe document (read-only ping)
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Admin-managed allowlist
+    match /allowlist/{emailId} {
+      // Users can ONLY read their own entry (PII isolation); Admins can read any entry
+      allow get: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && (userEmail() == emailId || isAdmin());
+
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidEmailId(emailId)
+        && isValidAllowlistUser(incoming(), emailId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (emailId != 'aisomoy7@gmail.com' || (incoming().role == 'admin' && incoming().active == true));
+
+      allow update: if isAdmin()
+        && isValidEmailId(emailId)
+        && isValidAllowlistUser(incoming(), emailId)
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (emailId != 'aisomoy7@gmail.com' || (incoming().role == 'admin' && incoming().active == true))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'active', 'notes', 'addedBy', 'updatedAt']);
+
+      allow delete: if isAdmin()
+        && isValidEmailId(emailId)
+        && emailId != 'aisomoy7@gmail.com';
+    }
+
+    // Access requests submitted by verified users waiting for approval
+    match /accessRequests/{emailId} {
+      allow get: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && (userEmail() == emailId || isAdmin());
+
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && userEmail() == emailId
+        && isValidAccessRequest(incoming(), emailId)
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().requestedAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && isValidAccessRequest(incoming(), emailId)
+        && incoming().email == existing().email
+        && incoming().uid == existing().uid
+        && incoming().requestedAt == existing().requestedAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'updatedAt']))
+          || (userEmail() == emailId
+            && existing().status == 'pending'
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'note', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidEmailId(emailId);
+    }
+  }
+}

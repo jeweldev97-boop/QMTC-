@@ -1,0 +1,1069 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Menu, PanelLeftOpen } from 'lucide-react';
+import { Sidebar } from './components/Sidebar';
+import { HomeView } from './components/HomeView';
+import { LoginView } from './components/LoginView';
+import { SearchView } from './components/SearchView';
+import { CertificateView } from './components/CertificateView';
+import { DataManagementView } from './components/DataManagementView';
+import { SettingsView } from './components/SettingsView';
+import { StandardsView } from './components/StandardsView';
+import { MultiDiaModal, getHeatDiameterOptions } from './components/MultiDiaModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { useAuth } from './contexts/AuthContext';
+import { DEFAULT_CALC_CONFIG, buildHeatsFromDays } from './data/standards';
+import { createSampleDayEntries } from './lib/excel';
+import {
+  DEFAULT_ADMIN_LOCK,
+  DEFAULT_APP_BRANDING,
+  DEFAULT_LETTERHEAD,
+  DEFAULT_PLANTS_CONFIG,
+  DEFAULT_RIGHT_SIGNATORY,
+  DEFAULT_SIGNATORIES,
+  addAuditEntry,
+  clearRetentionCutoff,
+  deleteDaysBatch,
+  deleteResultsBatch,
+  loadAdminLock,
+  loadAiVisionEnabled,
+  loadAllDays,
+  loadAllResults,
+  loadAppBranding,
+  loadCalcConfig,
+  loadLetterhead,
+  loadManualRows,
+  loadPartyHistory,
+  loadPlantsConfig,
+  loadRefCounters,
+  loadRetentionCutoff,
+  loadRightSignatory,
+  loadSignatories,
+  saveAdminLock,
+  saveAiVisionEnabled,
+  saveAppBranding,
+  saveCalcConfig,
+  saveDaysBatch,
+  saveLetterhead,
+  saveManualResult,
+  saveManualRows,
+  savePlantsConfig,
+  saveRefCounters,
+  saveRetentionCutoff,
+  saveRightSignatory,
+  saveSignatories,
+  upsertPartyHistory,
+  deletePartyHistoryEntry,
+} from './lib/storage';
+import type {
+  AdminLockConfig,
+  AppBranding,
+  CalcConfig,
+  HeatRecord,
+  Language,
+  Letterhead,
+  ManualResult,
+  ManualTestRow,
+  NavPage,
+  PartyRecord,
+  PlantId,
+  PlantsConfig,
+  RawDayRow,
+  RefCountersMap,
+  RightSignatory,
+  Signatory,
+  UploadPlan,
+} from './types/mtc';
+
+function readInitialPage(): NavPage {
+  const hash = window.location.hash.replace('#', '');
+  if (
+    hash === 'home' ||
+    hash === 'search' ||
+    hash === 'report' ||
+    hash === 'data' ||
+    hash === 'settings' ||
+    hash === 'standards'
+  ) {
+    return hash;
+  }
+  return 'home';
+}
+
+export default function App() {
+  const { authStatus, userProfile, isAdmin, logout } = useAuth();
+  const [lang, setLang] = useState<Language>(() => {
+    const saved = localStorage.getItem('mtc_lang');
+    return saved === 'bn' ? 'bn' : 'en';
+  });
+  const [activePage, setActivePage] = useState<NavPage>(readInitialPage);
+  const [navHistory, setNavHistory] = useState<NavPage[]>(() => {
+    const initial = readInitialPage();
+    return initial === 'home' ? ['home'] : ['home', initial];
+  });
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const overlayHistoryPushedRef = useRef<'drawer' | 'modal' | null>(null);
+  const activePageRef = useRef<NavPage>(activePage);
+  activePageRef.current = activePage;
+  const mobileMenuOpenRef = useRef<boolean>(mobileMenuOpen);
+  mobileMenuOpenRef.current = mobileMenuOpen;
+  const [sidebarHidden, setSidebarHidden] = useState<boolean>(
+    () => localStorage.getItem('mtc_sidebar_hidden') === 'true'
+  );
+  const [autoHideSidebar, setAutoHideSidebar] = useState<boolean>(
+    () => localStorage.getItem('mtc_sidebar_autohide') !== 'false'
+  );
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    const saved = localStorage.getItem('mtc_theme');
+    if (saved === 'dark') return true;
+    if (saved === 'light') return false;
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+  });
+
+  const [loading, setLoading] = useState(true);
+  const [daysMap, setDaysMap] = useState<Map<string, RawDayRow[]>>(() => new Map());
+  const [resultsMap, setResultsMap] = useState<Map<string, ManualResult>>(() => new Map());
+  const [letterhead, setLetterhead] = useState<Letterhead>(DEFAULT_LETTERHEAD);
+  const [signatories, setSignatories] = useState<Signatory[]>(DEFAULT_SIGNATORIES);
+  const [rightSignatory, setRightSignatory] = useState<RightSignatory>(DEFAULT_RIGHT_SIGNATORY);
+  const [calcConfig, setCalcConfig] = useState<CalcConfig>(DEFAULT_CALC_CONFIG);
+  const [manualRows, setManualRows] = useState<ManualTestRow[]>([]);
+  const [refCounters, setRefCounters] = useState<RefCountersMap>({});
+  const [aiVisionEnabled, setAiVisionEnabled] = useState<boolean>(true);
+  const [appBranding, setAppBranding] = useState<AppBranding>(DEFAULT_APP_BRANDING);
+  const [adminLock, setAdminLock] = useState<AdminLockConfig>(DEFAULT_ADMIN_LOCK);
+  const [adminUnlocked, setAdminUnlocked] = useState<boolean>(false);
+  const [partyHistory, setPartyHistory] = useState<PartyRecord[]>([]);
+  const [plantsConfig, setPlantsConfig] = useState<PlantsConfig>(DEFAULT_PLANTS_CONFIG);
+  const [activePlant, setActivePlant] = useState<PlantId>(() =>
+    localStorage.getItem('mtc_active_plant') === 'plant2' ? 'plant2' : 'plant1'
+  );
+  const [retentionCutoff, setRetentionCutoff] = useState('');
+  const [grade, setGrade] = useState('B420DWR');
+  const [selectedHeats, setSelectedHeats] = useState<Set<string>>(() => new Set());
+  const [selectedHeatDias, setSelectedHeatDias] = useState<Map<string, number[]>>(
+    () => new Map()
+  );
+  const [multiDiaQueue, setMultiDiaQueue] = useState<
+    Array<{ heat: HeatRecord; initialSelected?: number[] }>
+  >([]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    localStorage.setItem('mtc_theme', darkMode ? 'dark' : 'light');
+
+    const isLoginScreen = authStatus !== 'authorized';
+    const themeColor = isLoginScreen
+      ? '#090d16'
+      : darkMode
+      ? '#0f172a'
+      : '#ffffff';
+
+    let metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (!metaTheme) {
+      metaTheme = document.createElement('meta');
+      metaTheme.setAttribute('name', 'theme-color');
+      document.head.appendChild(metaTheme);
+    }
+    metaTheme.setAttribute('content', themeColor);
+
+    const metaApple = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (metaApple) {
+      metaApple.setAttribute('content', isLoginScreen || darkMode ? 'black' : 'default');
+    }
+  }, [darkMode, authStatus]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    localStorage.setItem('mtc_lang', lang);
+  }, [lang]);
+
+  useEffect(() => {
+    const initial = readInitialPage();
+    if (initial === 'home') {
+      window.history.replaceState({ mtcPage: 'home', mtcRoot: true }, '', '#home');
+    } else {
+      window.history.replaceState({ mtcPage: 'home', mtcRoot: true }, '', '#home');
+      window.history.pushState({ mtcPage: initial }, '', `#${initial}`);
+    }
+
+    const onPopState = (event: PopStateEvent) => {
+      if (mobileMenuOpenRef.current) {
+        overlayHistoryPushedRef.current = null;
+        setMobileMenuOpen(false);
+        return;
+      }
+      if (overlayHistoryPushedRef.current === 'modal') {
+        overlayHistoryPushedRef.current = null;
+        setMultiDiaQueue([]);
+        return;
+      }
+
+      const statePage = (event.state as { mtcPage?: NavPage } | null)?.mtcPage;
+      const target = statePage ?? readInitialPage();
+      setActivePage(target);
+      setNavHistory((prev) => {
+        if (target === 'home') return ['home'];
+        const lastIdx = prev.lastIndexOf(target);
+        if (lastIdx >= 0) return prev.slice(0, lastIdx + 1);
+        return ['home', target];
+      });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
+    const onHashChange = () => {
+      const target = readInitialPage();
+      setActivePage(target);
+    };
+
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('hashchange', onHashChange);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('hashchange', onHashChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (mobileMenuOpen && overlayHistoryPushedRef.current !== 'drawer') {
+      window.history.pushState(
+        { mtcOverlay: 'drawer', mtcPage: activePageRef.current },
+        '',
+        `#${activePageRef.current}`
+      );
+      overlayHistoryPushedRef.current = 'drawer';
+    }
+  }, [mobileMenuOpen]);
+
+  useEffect(() => {
+    if (multiDiaQueue.length > 0 && overlayHistoryPushedRef.current !== 'modal') {
+      window.history.pushState(
+        { mtcOverlay: 'modal', mtcPage: activePageRef.current },
+        '',
+        `#${activePageRef.current}`
+      );
+      overlayHistoryPushedRef.current = 'modal';
+    } else if (multiDiaQueue.length === 0 && overlayHistoryPushedRef.current === 'modal') {
+      overlayHistoryPushedRef.current = null;
+      window.history.back();
+    }
+  }, [multiDiaQueue.length]);
+
+  useEffect(() => {
+    localStorage.setItem('mtc_sidebar_hidden', sidebarHidden ? 'true' : 'false');
+  }, [sidebarHidden]);
+
+  useEffect(() => {
+    localStorage.setItem('mtc_sidebar_autohide', autoHideSidebar ? 'true' : 'false');
+  }, [autoHideSidebar]);
+
+  const effectivePlant: PlantId = plantsConfig.plant2Enabled ? activePlant : 'plant1';
+  const refCountersPlant: PlantId =
+    plantsConfig.plant2Enabled && plantsConfig.refMode === 'separate'
+      ? effectivePlant
+      : 'plant1';
+  const plantRefTag: string | undefined =
+    plantsConfig.plant2Enabled && plantsConfig.refMode === 'separate'
+      ? (effectivePlant === 'plant1'
+          ? plantsConfig.plant1.refTag
+          : plantsConfig.plant2.refTag
+        ).trim() || undefined
+      : undefined;
+  const activePlantLabel: string | undefined = plantsConfig.plant2Enabled
+    ? effectivePlant === 'plant1'
+      ? plantsConfig.plant1.name
+      : plantsConfig.plant2.name
+    : undefined;
+
+  useEffect(() => {
+    localStorage.setItem('mtc_active_plant', activePlant);
+  }, [activePlant]);
+
+  const navigate = useCallback((page: NavPage) => {
+    if (overlayHistoryPushedRef.current === 'drawer') {
+      overlayHistoryPushedRef.current = null;
+      setMobileMenuOpen(false);
+      if (page === activePageRef.current) {
+        window.history.replaceState({ mtcPage: page }, '', `#${page}`);
+        return;
+      }
+      window.history.replaceState({ mtcPage: page }, '', `#${page}`);
+    } else if (page === activePageRef.current) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    } else {
+      window.history.pushState({ mtcPage: page }, '', `#${page}`);
+    }
+
+    setActivePage(page);
+    setNavHistory((prev) => {
+      if (page === 'home') return ['home'];
+      const next = [...prev, page];
+      return next.length > 30 ? next.slice(next.length - 30) : next;
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleCloseMobileMenu = useCallback(() => {
+    if (overlayHistoryPushedRef.current === 'drawer') {
+      overlayHistoryPushedRef.current = null;
+      setMobileMenuOpen(false);
+      window.history.back();
+    } else {
+      setMobileMenuOpen(false);
+    }
+  }, []);
+
+  const handleGoBack = useCallback(() => {
+    if (navHistory.length > 1) {
+      window.history.back();
+      return;
+    }
+    if (activePageRef.current !== 'home') {
+      navigate('home');
+    }
+  }, [navHistory.length, navigate]);
+
+  const loadPlantSliceFromStorage = useCallback(
+    async (targetPlant: PlantId, refTargetPlant: PlantId) => {
+      const [days, results, lh, sigs, rSig, mRows, counters, cutoff] = await Promise.all([
+        loadAllDays(targetPlant),
+        loadAllResults(targetPlant),
+        loadLetterhead(targetPlant),
+        loadSignatories(targetPlant),
+        loadRightSignatory(targetPlant),
+        loadManualRows(targetPlant),
+        loadRefCounters(refTargetPlant),
+        loadRetentionCutoff(targetPlant),
+      ]);
+      setDaysMap(days);
+      setResultsMap(results);
+      setLetterhead(lh);
+      setSignatories(sigs);
+      setRightSignatory(rSig);
+      setManualRows(mRows);
+      setRefCounters(counters);
+      setRetentionCutoff(cutoff);
+    },
+    []
+  );
+
+  const reloadAllFromStorage = useCallback(async () => {
+    const [plantsCfg, cfg, aiEnabled, branding, lockCfg, parties] = await Promise.all([
+      loadPlantsConfig(),
+      loadCalcConfig(),
+      loadAiVisionEnabled(),
+      loadAppBranding(),
+      loadAdminLock(),
+      loadPartyHistory(),
+    ]);
+
+    const storedPlant: PlantId =
+      localStorage.getItem('mtc_active_plant') === 'plant2' ? 'plant2' : 'plant1';
+    const resolvedPlant: PlantId = plantsCfg.plant2Enabled ? storedPlant : 'plant1';
+    const resolvedRefPlant: PlantId =
+      plantsCfg.plant2Enabled && plantsCfg.refMode === 'separate'
+        ? resolvedPlant
+        : 'plant1';
+
+    setPlantsConfig(plantsCfg);
+    if (!plantsCfg.plant2Enabled && storedPlant !== 'plant1') {
+      setActivePlant('plant1');
+    }
+    setCalcConfig(cfg);
+    setAiVisionEnabled(aiEnabled);
+    setAppBranding(branding);
+    setAdminLock(lockCfg);
+    setPartyHistory(parties);
+
+    await loadPlantSliceFromStorage(resolvedPlant, resolvedRefPlant);
+  }, [loadPlantSliceFromStorage]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        await reloadAllFromStorage();
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [reloadAllFromStorage]);
+
+  const { heats, diameters, latestDate } = useMemo(
+    () => buildHeatsFromDays(daysMap),
+    [daysMap]
+  );
+
+  const handleToggleSelectHeat = useCallback(
+    (heatName: string) => {
+      if (selectedHeats.has(heatName)) {
+        setSelectedHeats((prev) => {
+          const next = new Set(prev);
+          next.delete(heatName);
+          return next;
+        });
+        setSelectedHeatDias((prev) => {
+          if (!prev.has(heatName)) return prev;
+          const next = new Map(prev);
+          next.delete(heatName);
+          return next;
+        });
+        return;
+      }
+
+      const heatObj = heats.find((h) => h.heat === heatName);
+      if (heatObj && getHeatDiameterOptions(heatObj).length >= 2) {
+        setMultiDiaQueue((prev) =>
+          prev.some((q) => q.heat.heat === heatName) ? prev : [...prev, { heat: heatObj }]
+        );
+        return;
+      }
+
+      setSelectedHeats((prev) => {
+        const next = new Set(prev);
+        next.add(heatName);
+        return next;
+      });
+    },
+    [heats, selectedHeats]
+  );
+
+  const handleRemoveHeat = useCallback((heat: string) => {
+    setSelectedHeats((prev) => {
+      const next = new Set(prev);
+      next.delete(heat);
+      return next;
+    });
+    setSelectedHeatDias((prev) => {
+      if (!prev.has(heat)) return prev;
+      const next = new Map(prev);
+      next.delete(heat);
+      return next;
+    });
+  }, []);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedHeats(new Set());
+    setSelectedHeatDias(new Map());
+  }, []);
+
+  const handleAddSelectedHeats = useCallback(
+    (heatNames: string[]) => {
+      const immediate: string[] = [];
+      const toPrompt: Array<{ heat: HeatRecord }> = [];
+
+      for (const rawName of heatNames) {
+        const name = rawName.trim();
+        if (!name) continue;
+        if (selectedHeats.has(name)) continue;
+        const heatObj = heats.find((h) => h.heat === name);
+        if (heatObj && getHeatDiameterOptions(heatObj).length >= 2) {
+          toPrompt.push({ heat: heatObj });
+        } else {
+          immediate.push(name);
+        }
+      }
+
+      if (immediate.length > 0) {
+        setSelectedHeats((prev) => {
+          const next = new Set(prev);
+          for (const h of immediate) next.add(h);
+          return next;
+        });
+      }
+      if (toPrompt.length > 0) {
+        setMultiDiaQueue((prev) => {
+          const existing = new Set(prev.map((q) => q.heat.heat));
+          return [...prev, ...toPrompt.filter((item) => !existing.has(item.heat.heat))];
+        });
+      }
+    },
+    [heats, selectedHeats]
+  );
+
+  const handleEditHeatDiameters = useCallback(
+    (heatName: string) => {
+      const heatObj = heats.find((h) => h.heat === heatName);
+      if (!heatObj || getHeatDiameterOptions(heatObj).length < 2) return;
+      const currentDias = selectedHeatDias.get(heatName);
+      setMultiDiaQueue((prev) =>
+        prev.some((q) => q.heat.heat === heatName)
+          ? prev
+          : [...prev, { heat: heatObj, initialSelected: currentDias }]
+      );
+    },
+    [heats, selectedHeatDias]
+  );
+
+  const handleConfirmMultiDia = useCallback((heatName: string, chosenDias: number[]) => {
+    setSelectedHeats((prev) => {
+      const next = new Set(prev);
+      next.add(heatName);
+      return next;
+    });
+    setSelectedHeatDias((prev) => {
+      const next = new Map(prev);
+      next.set(heatName, chosenDias);
+      return next;
+    });
+    setMultiDiaQueue((prev) => prev.slice(1));
+  }, []);
+
+  const handleCancelMultiDia = useCallback(() => {
+    setMultiDiaQueue((prev) => prev.slice(1));
+  }, []);
+
+  const handleSaveRefCounters = useCallback(
+    async (next: RefCountersMap) => {
+      setRefCounters(next);
+      await saveRefCounters(next, refCountersPlant);
+    },
+    [refCountersPlant]
+  );
+
+  const handleChangeManualRows = useCallback(
+    (rows: ManualTestRow[]) => {
+      setManualRows(rows);
+      saveManualRows(rows, effectivePlant).catch(() => {});
+    },
+    [effectivePlant]
+  );
+
+  const handleSaveManualResult = useCallback(
+    async (doc: ManualResult, note: string) => {
+      await saveManualResult(doc, effectivePlant);
+      await addAuditEntry(
+        {
+          t: doc.at,
+          heat: doc.heat,
+          by: doc.by,
+          note,
+          snap: doc,
+        },
+        effectivePlant
+      );
+      setResultsMap((prev) => {
+        const next = new Map(prev);
+        next.set(doc.heat, doc);
+        return next;
+      });
+    },
+    [effectivePlant]
+  );
+
+  const handleSyncPlan = useCallback(
+    async (plan: UploadPlan) => {
+      const entries = plan.todo.map((d) => ({
+        d,
+        rows: plan.by.get(d) ?? [],
+      }));
+      await saveDaysBatch(entries, effectivePlant);
+      setDaysMap((prev) => {
+        const next = new Map(prev);
+        for (const entry of entries) {
+          next.set(entry.d, entry.rows);
+        }
+        return next;
+      });
+    },
+    [effectivePlant]
+  );
+
+  const handleLoadSampleData = useCallback(async () => {
+    const sampleEntries = createSampleDayEntries();
+    await saveDaysBatch(sampleEntries, effectivePlant);
+    setDaysMap((prev) => {
+      const next = new Map(prev);
+      for (const entry of sampleEntries) {
+        next.set(entry.d, entry.rows);
+      }
+      return next;
+    });
+    navigate('search');
+  }, [effectivePlant, navigate]);
+
+  const handlePurgeBeforeDate = useCallback(
+    async (cutoffDate: string, keysToDelete: string[], goneHeats: string[]) => {
+      const nextCutoff = cutoffDate > retentionCutoff ? cutoffDate : retentionCutoff;
+      await saveRetentionCutoff(
+        {
+          cutoff: nextCutoff,
+          at: Date.now(),
+          by: 'Admin',
+        },
+        effectivePlant
+      );
+      await deleteDaysBatch(keysToDelete, effectivePlant);
+      const removedResultHeats = goneHeats.filter((h) => resultsMap.has(h));
+      await deleteResultsBatch(removedResultHeats, effectivePlant);
+      await addAuditEntry(
+        {
+          t: Date.now(),
+          heat: '(Purged old data)',
+          by: 'Admin',
+          note: `Deleted ${keysToDelete.length} days before ${cutoffDate}`,
+          snap: {},
+        },
+        effectivePlant
+      );
+
+      setRetentionCutoff(nextCutoff);
+      setDaysMap((prev) => {
+        const next = new Map(prev);
+        for (const k of keysToDelete) next.delete(k);
+        return next;
+      });
+      setResultsMap((prev) => {
+        const next = new Map(prev);
+        for (const h of removedResultHeats) next.delete(h);
+        return next;
+      });
+      setSelectedHeats((prev) => {
+        const next = new Set(prev);
+        for (const h of goneHeats) next.delete(h);
+        return next;
+      });
+      setSelectedHeatDias((prev) => {
+        const next = new Map(prev);
+        for (const h of goneHeats) next.delete(h);
+        return next;
+      });
+    },
+    [effectivePlant, retentionCutoff, resultsMap]
+  );
+
+  const handleClearRetention = useCallback(async () => {
+    await clearRetentionCutoff(effectivePlant);
+    setRetentionCutoff('');
+  }, [effectivePlant]);
+
+  const handleSaveLetterhead = useCallback(
+    async (lh: Letterhead) => {
+      await saveLetterhead(lh, effectivePlant);
+      setLetterhead(lh);
+    },
+    [effectivePlant]
+  );
+
+  const handleSaveSignatories = useCallback(
+    async (list: Signatory[]) => {
+      await saveSignatories(list, effectivePlant);
+      setSignatories(list);
+    },
+    [effectivePlant]
+  );
+
+  const handleSaveRightSignatory = useCallback(
+    async (sig: RightSignatory) => {
+      await saveRightSignatory(sig, effectivePlant);
+      setRightSignatory(sig);
+    },
+    [effectivePlant]
+  );
+
+  const handleSwitchPlant = useCallback(
+    async (nextPlant: PlantId) => {
+      if (nextPlant === activePlant) return;
+      localStorage.setItem('mtc_active_plant', nextPlant);
+      setActivePlant(nextPlant);
+      setSelectedHeats(new Set());
+      setSelectedHeatDias(new Map());
+      setMultiDiaQueue([]);
+      const nextRefPlant: PlantId =
+        plantsConfig.plant2Enabled && plantsConfig.refMode === 'separate'
+          ? nextPlant
+          : 'plant1';
+      await loadPlantSliceFromStorage(nextPlant, nextRefPlant);
+    },
+    [activePlant, loadPlantSliceFromStorage, plantsConfig.plant2Enabled, plantsConfig.refMode]
+  );
+
+  const handleSavePlantsConfig = useCallback(
+    async (nextCfg: PlantsConfig) => {
+      await savePlantsConfig(nextCfg);
+      setPlantsConfig(nextCfg);
+      if (!nextCfg.plant2Enabled && activePlant !== 'plant1') {
+        localStorage.setItem('mtc_active_plant', 'plant1');
+        setActivePlant('plant1');
+        setSelectedHeats(new Set());
+        setSelectedHeatDias(new Map());
+        setMultiDiaQueue([]);
+        await loadPlantSliceFromStorage('plant1', 'plant1');
+        return;
+      }
+      const nextEffective: PlantId = nextCfg.plant2Enabled ? activePlant : 'plant1';
+      const nextRefPlant: PlantId =
+        nextCfg.plant2Enabled && nextCfg.refMode === 'separate'
+          ? nextEffective
+          : 'plant1';
+      const counters = await loadRefCounters(nextRefPlant);
+      setRefCounters(counters);
+    },
+    [activePlant, loadPlantSliceFromStorage]
+  );
+
+  const handleSaveCalcConfig = useCallback(async (cfg: CalcConfig) => {
+    await saveCalcConfig(cfg);
+    setCalcConfig(cfg);
+  }, []);
+
+  const handleToggleAiVision = useCallback(async (enabled: boolean) => {
+    await saveAiVisionEnabled(enabled);
+    setAiVisionEnabled(enabled);
+  }, []);
+
+  const handleSaveAppBranding = useCallback(async (branding: AppBranding) => {
+    await saveAppBranding(branding);
+    setAppBranding(branding);
+  }, []);
+
+  const handleSaveAdminLock = useCallback(async (lockCfg: AdminLockConfig) => {
+    await saveAdminLock(lockCfg);
+    setAdminLock(lockCfg);
+    if (!lockCfg.enabled) {
+      setAdminUnlocked(false);
+    }
+  }, []);
+
+  const handleSavePartyHistory = useCallback(
+    async (entry: { party: string; addr: string; dno: string; tno: string }) => {
+      const next = await upsertPartyHistory(entry);
+      setPartyHistory(next);
+    },
+    []
+  );
+
+  const handleDeletePartyHistory = useCallback(async (id: string) => {
+    const next = await deletePartyHistoryEntry(id);
+    setPartyHistory(next);
+  }, []);
+
+  const handleRestoreBackupComplete = useCallback(async () => {
+    setSelectedHeats(new Set());
+    setSelectedHeatDias(new Map());
+    await reloadAllFromStorage();
+  }, [reloadAllFromStorage]);
+
+  const headerBrandName = appBranding.appName.trim() || 'GPH Ispat QC';
+  const activeHeaderLogo = darkMode
+    ? appBranding.appLogoDark || appBranding.appLogo
+    : appBranding.appLogo || appBranding.appLogoDark;
+
+  if (authStatus !== 'authorized') {
+    return (
+      <>
+        <LoginView
+          lang={lang}
+          onToggleLanguage={() => setLang((prev) => (prev === 'en' ? 'bn' : 'en'))}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((d) => !d)}
+          appBranding={appBranding}
+        />
+        <OfflineIndicator lang={lang} />
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <Sidebar
+        lang={lang}
+        onToggleLanguage={() => setLang((prev) => (prev === 'en' ? 'bn' : 'en'))}
+        activePage={activePage}
+        onNavigate={navigate}
+        appBranding={appBranding}
+        selectedCount={selectedHeats.size + manualRows.length}
+        heatCount={heats.length}
+        dayCount={daysMap.size}
+        latestDate={latestDate}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((d) => !d)}
+        desktopHidden={sidebarHidden}
+        onHideDesktop={() => setSidebarHidden(true)}
+        autoHideEnabled={autoHideSidebar}
+        onToggleAutoHide={() => setAutoHideSidebar((v) => !v)}
+        settingsLocked={!isAdmin || (adminLock.enabled && !adminUnlocked)}
+        plantsConfig={plantsConfig}
+        activePlant={effectivePlant}
+        onSwitchPlant={(p) => void handleSwitchPlant(p)}
+        userDisplayName={userProfile?.displayName}
+        userEmail={userProfile?.email}
+        userRole={userProfile?.role}
+        onLogout={() => void logout()}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={handleCloseMobileMenu}
+      />
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="no-print sticky top-0 z-30 h-[68px] shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-4">
+          {/* Left side: Mobile drawer button + Back button + Desktop sidebar show toggle + Active Plant switcher */}
+          <div className="flex items-center gap-2 shrink-0 min-w-[36px]">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+              aria-label="Open menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            {activePage !== 'home' && (
+              <button
+                type="button"
+                onClick={handleGoBack}
+                className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                title={lang === 'en' ? 'Go back' : 'আগের পেইজে ফিরুন'}
+                aria-label={lang === 'en' ? 'Go back' : 'আগের পেইজে ফিরুন'}
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span className="hidden sm:inline">
+                  {lang === 'en' ? 'Back' : 'পিছনে'}
+                </span>
+              </button>
+            )}
+            {sidebarHidden && (
+              <button
+                type="button"
+                onClick={() => setSidebarHidden(false)}
+                className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                title={lang === 'en' ? 'Show sidebar menu' : 'সাইড মেনু দেখান'}
+                aria-label={lang === 'en' ? 'Show sidebar' : 'সাইড মেনু দেখান'}
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+                <span className="hidden xl:inline">
+                  {lang === 'en' ? 'Menu' : 'মেনু'}
+                </span>
+              </button>
+            )}
+            {plantsConfig.plant2Enabled && (
+              <div
+                className="inline-grid grid-cols-2 gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                role="group"
+                aria-label={lang === 'en' ? 'Switch Plant' : 'প্ল্যান্ট পরিবর্তন'}
+              >
+                {(['plant1', 'plant2'] as const).map((pid) => {
+                  const isActive = effectivePlant === pid;
+                  const label =
+                    pid === 'plant1' ? plantsConfig.plant1.name : plantsConfig.plant2.name;
+                  return (
+                    <button
+                      key={pid}
+                      type="button"
+                      onClick={() => void handleSwitchPlant(pid)}
+                      className={`px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
+                        isActive
+                          ? 'bg-blue-600 text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Center / App Logo & Name (independently toggleable in Settings) */}
+          <div className="flex items-center justify-center min-w-0">
+            {(appBranding.showHeaderLogo || appBranding.showHeaderName) && (
+              <button
+                type="button"
+                onClick={() => navigate('home')}
+                className="flex items-center gap-2.5 min-w-0 hover:opacity-85 transition-opacity"
+              >
+                {appBranding.showHeaderLogo &&
+                  (activeHeaderLogo ? (
+                    <img
+                      src={activeHeaderLogo}
+                      alt={headerBrandName}
+                      referrerPolicy="no-referrer"
+                      className="h-11 sm:h-12 w-auto max-w-[180px] object-contain shrink-0"
+                    />
+                  ) : (
+                    <img
+                      src="/app-icon.png"
+                      alt={headerBrandName}
+                      className="h-10 sm:h-11 w-10 sm:w-11 object-contain shrink-0"
+                    />
+                  ))}
+                {appBranding.showHeaderName && (
+                  <span className="font-bold text-sm sm:text-base tracking-tight text-slate-900 dark:text-slate-100 truncate">
+                    {headerBrandName}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+
+          {/* Right PWA Install / Symmetric Spacer */}
+          <div className="shrink-0 flex items-center justify-end gap-2 min-w-[36px]">
+            <PWAInstallButton lang={lang} variant="header" />
+          </div>
+        </header>
+
+        <main
+          className={`flex-1 w-full mx-auto p-4 sm:p-6 ${
+            sidebarHidden ? 'max-w-[1440px]' : 'max-w-7xl'
+          }`}
+        >
+          {activePage === 'home' && (
+            <HomeView
+              lang={lang}
+              appBranding={appBranding}
+              heats={heats}
+              dayCount={daysMap.size}
+              latestDate={latestDate}
+              grade={grade}
+              onGradeChange={setGrade}
+              resultsMap={resultsMap}
+              calcConfig={calcConfig}
+              selectedHeats={selectedHeats}
+              onToggleSelectHeat={handleToggleSelectHeat}
+              signatories={signatories}
+              refCounters={refCounters}
+              plantRefTag={plantRefTag}
+              activePlantLabel={activePlantLabel}
+              onNavigate={navigate}
+              onLoadSampleData={handleLoadSampleData}
+              loading={loading}
+            />
+          )}
+
+          {activePage === 'search' && (
+            <SearchView
+              lang={lang}
+              activePlant={effectivePlant}
+              heats={heats}
+              diameters={diameters}
+              grade={grade}
+              onGradeChange={setGrade}
+              selectedHeats={selectedHeats}
+              onToggleSelectHeat={handleToggleSelectHeat}
+              resultsMap={resultsMap}
+              calcConfig={calcConfig}
+              onSaveManualResult={handleSaveManualResult}
+              onGoToData={() => navigate('data')}
+              onGoToReport={() => navigate('report')}
+              onLoadSampleData={handleLoadSampleData}
+              loading={loading}
+            />
+          )}
+
+          {activePage === 'report' && (
+            <CertificateView
+              lang={lang}
+              activePlant={effectivePlant}
+              plantRefTag={plantRefTag}
+              activePlantLabel={activePlantLabel}
+              heats={heats}
+              selectedHeats={selectedHeats}
+              selectedHeatDias={selectedHeatDias}
+              onEditHeatDiameters={handleEditHeatDiameters}
+              onRemoveHeat={handleRemoveHeat}
+              onAddSelectedHeats={handleAddSelectedHeats}
+              onClearSelection={handleClearSelection}
+              manualRows={manualRows}
+              onChangeManualRows={handleChangeManualRows}
+              grade={grade}
+              onGradeChange={setGrade}
+              resultsMap={resultsMap}
+              letterhead={letterhead}
+              signatories={signatories}
+              rightSignatory={rightSignatory}
+              calcConfig={calcConfig}
+              refCounters={refCounters}
+              onSaveRefCounters={handleSaveRefCounters}
+              aiVisionEnabled={aiVisionEnabled}
+              partyHistory={partyHistory}
+              onSavePartyHistory={handleSavePartyHistory}
+              onDeletePartyHistory={handleDeletePartyHistory}
+              onGoToSearch={() => navigate('search')}
+              onPreviewGenerated={() => {
+                if (autoHideSidebar) setSidebarHidden(true);
+              }}
+            />
+          )}
+
+          {activePage === 'data' && (
+            <DataManagementView
+              lang={lang}
+              activePlantLabel={activePlantLabel}
+              daysMap={daysMap}
+              heatCount={heats.length}
+              latestDate={latestDate}
+              retentionCutoff={retentionCutoff}
+              onSyncPlan={handleSyncPlan}
+              onLoadSampleData={handleLoadSampleData}
+              onNavigate={navigate}
+            />
+          )}
+
+          {activePage === 'settings' && (
+            <SettingsView
+              lang={lang}
+              daysMap={daysMap}
+              resultsMap={resultsMap}
+              retentionCutoff={retentionCutoff}
+              letterhead={letterhead}
+              signatories={signatories}
+              rightSignatory={rightSignatory}
+              calcConfig={calcConfig}
+              appBranding={appBranding}
+              aiVisionEnabled={aiVisionEnabled}
+              adminLock={adminLock}
+              adminUnlocked={adminUnlocked}
+              onUnlockAdmin={() => setAdminUnlocked(true)}
+              onLockAdmin={() => setAdminUnlocked(false)}
+              onSaveAdminLock={handleSaveAdminLock}
+              onToggleAiVision={handleToggleAiVision}
+              onSaveAppBranding={handleSaveAppBranding}
+              onRestoreBackupComplete={handleRestoreBackupComplete}
+              onPurgeBeforeDate={handlePurgeBeforeDate}
+              onClearRetention={handleClearRetention}
+              onSaveLetterhead={handleSaveLetterhead}
+              onSaveSignatories={handleSaveSignatories}
+              onSaveRightSignatory={handleSaveRightSignatory}
+              onSaveCalcConfig={handleSaveCalcConfig}
+              plantsConfig={plantsConfig}
+              activePlant={effectivePlant}
+              onSwitchPlant={(p) => void handleSwitchPlant(p)}
+              onSavePlantsConfig={handleSavePlantsConfig}
+              isFirebaseAdmin={isAdmin}
+              currentUserEmail={userProfile?.email ?? ''}
+            />
+          )}
+
+          {activePage === 'standards' && <StandardsView lang={lang} />}
+        </main>
+
+        <footer className="no-print border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 px-4 sm:px-6 py-3">
+          <div className="w-full max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span>
+              &copy; {new Date().getFullYear()} {headerBrandName}. All rights reserved.
+            </span>
+            <span className="inline-flex items-baseline gap-1">
+              <span>Developed by</span>
+              <span className="font-script text-sm font-semibold text-slate-700 dark:text-slate-200">
+                jewel
+              </span>
+            </span>
+          </div>
+        </footer>
+      </div>
+
+      <MultiDiaModal
+        lang={lang}
+        heat={multiDiaQueue[0]?.heat ?? null}
+        initialSelectedDias={multiDiaQueue[0]?.initialSelected}
+        onConfirm={handleConfirmMultiDia}
+        onCancel={handleCancelMultiDia}
+      />
+
+      <OfflineIndicator lang={lang} />
+    </div>
+  );
+}

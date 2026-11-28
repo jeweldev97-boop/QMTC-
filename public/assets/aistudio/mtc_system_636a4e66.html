@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MTC সিস্টেম</title>
+<style>
+:root{--bg:#f6f7f9;--surface:#fff;--text:#1a1d23;--muted:#667085;--line:#d9dde3;--accent:#1f5fbf;--ok:#12703a;--okbg:#dff5e8;--bad:#b42318;--badbg:#fde3e0;--warn:#8a5a00;--warnbg:#fff1cf;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14161a;--surface:#1d2026;--text:#e8eaee;--muted:#9aa3b2;--line:#323843;--accent:#6ea2f0;--ok:#6fdc9c;--okbg:#17382a;--bad:#ff9d93;--badbg:#42201d;--warn:#ffd073;--warnbg:#3d2f10;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#14161a;--surface:#1d2026;--text:#e8eaee;--muted:#9aa3b2;--line:#323843;--accent:#6ea2f0;--ok:#6fdc9c;--okbg:#17382a;--bad:#ff9d93;--badbg:#42201d;--warn:#ffd073;--warnbg:#3d2f10;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 "Noto Sans Bengali",system-ui,-apple-system,"Segoe UI",sans-serif}
+header{padding:18px 20px;border-bottom:1px solid var(--line);background:var(--surface)}
+header h1{margin:0;font-size:20px}header p{margin:2px 0 0;color:var(--muted);font-size:13px}
+main{max-width:1200px;margin:0 auto;padding:16px;display:grid;gap:16px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px}
+.panel h2{margin:0 0 10px;font-size:16px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+label{display:grid;gap:3px;font-size:12px;color:var(--muted)}
+input,select,button{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text)}
+button{cursor:pointer;background:var(--accent);color:#fff;border-color:var(--accent)}
+button.sec{background:var(--surface);color:var(--text);border-color:var(--line)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{border:1px solid var(--line);padding:5px 7px;text-align:center;white-space:nowrap}
+th{background:var(--bg);font-weight:600}
+.badge{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;font-weight:600}
+.PASS{background:var(--okbg);color:var(--ok)}.FAIL{background:var(--badbg);color:var(--bad)}.INC{background:var(--warnbg);color:var(--warn)}
+td.f{background:var(--badbg);color:var(--bad);font-weight:600}td.n{color:var(--muted)}
+.muted{color:var(--muted);font-size:13px}
+nav{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+nav a{padding:6px 14px;border:1px solid var(--line);border-radius:99px;color:var(--text);text-decoration:none;font-size:14px}
+nav a.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+body[data-page="search"] .p-data,body[data-page="search"] .p-report,body[data-page="report"] .p-data,body[data-page="report"] .p-search,body[data-page="data"] .p-search,body[data-page="data"] .p-report{display:none!important}
+.chip{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:2px 10px;margin:2px 4px 2px 0;font-size:12px}.chip b{cursor:pointer;margin-left:6px}
+#cert table{font-size:12px}#cert h3{margin:0 0 6px;text-align:center}
+.meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:2px 16px;margin:8px 0;font-size:13px}
+@media print{header,.noprint,.panel:not(#certsec){display:none!important}body{background:#fff;color:#000}#certsec{border:0;padding:0}:root{--bg:#fff;--surface:#fff;--text:#000;--line:#555}}
+</style>
+</head>
+<body>
+<header class="noprint"><h1>MTC সিস্টেম</h1><p>কমন ফাইল থেকে Heat অনুসন্ধান, স্ট্যান্ডার্ড যাচাই ও সার্টিফিকেট। সব মান যেমন মাপা হয়েছে তেমনই দেখানো হয়, কিছুই বদলানো হয় না।</p><p class="muted" id="hstat" style="margin-top:4px"></p>
+<nav id="nav"><a href="#search">অনুসন্ধান</a><a href="#report">সার্টিফিকেট রিপোর্ট <span id="navc"></span></a><a href="#data">ডেটা ব্যবস্থাপনা</a></nav></header>
+<main>
+<section class="panel noprint p-data" id="loadsec">
+<h2>ডেটা ও দৈনিক আপডেট</h2>
+<p id="status" class="muted">লোড হচ্ছে…</p>
+<div id="upd" hidden>
+<div class="row"><label>আজকের আপডেট করা MTC_Common_file (.xlsx)<input type="file" id="file" accept=".xlsx,.xlsm"></label><button id="sync" hidden>ডেটাবেসে সংরক্ষণ করুন</button></div>
+<p id="plan" class="muted">প্রতিদিন নতুন ফাইল দিলে শুধু নতুন বা বদলানো তারিখের ডেটা সংরক্ষণ হয়। আগের ডেটা মোছা হয় না।</p>
+<div style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
+<h2 style="font-size:15px">পুরনো ডেটা মুছে ফেলা</h2>
+<div class="row"><label>এই তারিখের আগের সব ডেটা মুছবে<input type="date" id="pg_date"></label><button class="sec" id="pg_prev">হিসাব দেখুন</button></div>
+<p id="pg_info" class="muted"></p>
+<div class="row" id="pg_go" hidden><button class="sec" id="pg_bak">১. ব্যাকআপ CSV নামান</button><label>নিশ্চিত করতে লিখুন: মুছুন<input id="pg_conf" placeholder="মুছুন"></label><button id="pg_del" style="background:var(--bad);border-color:var(--bad)">২. স্থায়ীভাবে মুছুন</button></div>
+<p class="muted"><span id="pg_ret"></span> <button class="sec" id="pg_clr" hidden>সীমা সরান</button></p>
+</div>
+</div>
+</section>
+
+<section class="panel noprint p-data" id="lhsec">
+<h2>প্রতিষ্ঠানের তথ্য (সার্টিফিকেটের উপরের অংশ)</h2>
+<p class="muted">এখানে একবার সংরক্ষণ করলে সব সার্টিফিকেটের উপরে এই তথ্য আসবে। শুধু Editor পরিবর্তন করতে পারেন।</p>
+<div class="row">
+<label>প্রতিষ্ঠানের নাম<input id="lh_name" style="min-width:260px"></label>
+<label>ঠিকানা<input id="lh_addr" style="min-width:260px"></label>
+<label>ফোন / ইমেইল<input id="lh_contact" style="min-width:220px"></label>
+<label>ডিফল্ট সেকশন<input id="lh_section" placeholder="যেমন Quality Control Laboratory"></label>
+<label>নিচের লাইন (ঐচ্ছিক)<input id="lh_footer" style="min-width:260px"></label>
+</div>
+<div class="row" style="margin-top:8px"><label>লোগো (PNG/JPG)<input type="file" id="lh_logo" accept="image/*"></label><img id="lh_prev" alt="লোগো" hidden style="max-height:56px;max-width:120px;border:1px solid var(--line);border-radius:6px;padding:2px"><button class="sec" id="lh_rm">লোগো সরান</button><button id="lh_save">সংরক্ষণ</button><span id="lh_msg" class="muted"></span></div>
+</section>
+
+<section class="panel noprint p-search" id="searchsec">
+<h2>Heat অনুসন্ধান ও যাচাই</h2>
+<div class="row">
+<label>Heat No.<input id="q" placeholder="যেমন CO-356"></label>
+<label>থেকে<input type="date" id="d1"></label>
+<label>পর্যন্ত<input type="date" id="d2"></label>
+<label>ব্যাস (mm)<select id="dia"><option value="">সব</option></select></label>
+<label>গ্রেড (যাচাইয়ের জন্য)<select id="grade"></select></label>
+</div>
+<p class="muted" id="count"></p>
+<div class="scroll"><table id="list"><thead><tr><th></th><th>Heat No.</th><th>তারিখ</th><th>ব্যাস</th><th>নমুনা</th><th>ফলাফল</th><th></th></tr></thead><tbody></tbody></table></div>
+</section>
+
+<section class="panel noprint p-search" id="detailsec" hidden>
+<h2>Heat বিস্তারিত: <span id="dtitle"></span></h2>
+<div class="scroll" id="dbody"></div>
+</section>
+
+<section class="panel noprint p-report" id="formsec">
+<h2>সার্টিফিকেট রিপোর্ট তৈরি</h2>
+<p class="muted">‘অনুসন্ধান’ পাতায় Heat টিক দিন। নির্বাচিত: <span id="selc">0</span>টি</p><div id="sellist" style="margin-bottom:8px"></div>
+<div class="row">
+<label>Party Name<input id="f_party"></label>
+<label>Delivery Address<input id="f_addr"></label>
+<label>Delivery No.<input id="f_dno"></label>
+<label>Transport No.<input id="f_tno"></label>
+<label>Date of Delivery<input type="date" id="f_ddate"></label>
+<label>Ref No.<input id="f_ref"></label>
+<label>Section / বিভাগ<input id="f_sec"></label><label>Prepared by<input id="f_by"></label>
+<button id="gen">সার্টিফিকেট তৈরি করুন</button>
+</div>
+</section>
+
+<section class="panel p-report" id="certsec" hidden>
+<div class="noprint row" style="justify-content:space-between;margin-bottom:8px"><h2 style="margin:0">সার্টিফিকেট প্রিভিউ</h2><span class="row"><button id="dl_html">প্রিন্ট/PDF-এর জন্য ডাউনলোড (HTML)</button><button class="sec" id="dl_xlsx">Excel ডাউনলোড</button><button class="sec" id="print">প্রিন্ট</button></span></div>
+<div id="cert"></div>
+</section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+// মান: Data Table শিট (MTC_New_Format) থেকে নেওয়া, BDS ISO 6935-2:2021
+const STD={
+ "B500CWR":{ys:[500,null],r:1.15,agt:7,a:14,ch:{c:.24,si:.65,mn:1.66,p:.058,s:.058,ce:.55}},
+ "B500DWR":{ys:[500,650],r:1.25,agt:8,a:13,ch:{c:.35,si:.6,mn:1.88,p:.048,s:.048,ce:.66}},
+ "B600C-R":{ys:[600,null],r:1.15,agt:7,a:10,ch:{p:.07,s:.07}},
+ "B600D-R":{ys:[600,720],r:1.25,agt:8,a:10,ch:{c:.4,si:.6,mn:1.88,p:.048,s:.048,ce:.72}},
+ "B420DWR":{ys:[420,546],r:1.25,agt:8,a:16,ch:{c:.33,si:.6,mn:1.56,p:.048,s:.048,ce:.71}}
+};
+const CK=["c","si","mn","p","s","ce"];
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const num=v=>{const n=typeof v==="number"?v:parseFloat(v);return isFinite(n)?n:null};
+const fd=d=>d?d.slice(8,10)+"."+d.slice(5,7)+"."+d.slice(0,4):"—";
+const fv=(v,p)=>v==null?"—":(p!=null?v.toFixed(p):v);
+let heats=[],selected=new Set(),view=[];
+Object.keys(STD).forEach(g=>$("grade").add(new Option(g,g)));
+
+function renderSel(){
+ $("selc").textContent=selected.size;$("navc").textContent=selected.size?"("+selected.size+")":"";
+ $("sellist").innerHTML=[...selected].map(h=>`<span class="chip">${esc(h)}<b data-rm="${esc(h)}" title="বাদ দিন">×</b></span>`).join("");
+}
+$("sellist").addEventListener("click",e=>{const b=e.target.closest("b[data-rm]");if(b){selected.delete(b.dataset.rm);render()}});
+let LH={name:"",addr:"",contact:"",section:"",footer:"",logo:""};
+function lhHead(){
+ const l=LH,sec=$("f_sec").value.trim();
+ if(!(l.name||l.logo||l.addr||sec))return "";
+ return `<div style="display:flex;align-items:center;gap:14px;border-bottom:2px solid currentColor;padding-bottom:8px;margin-bottom:8px">${l.logo?`<img src="${l.logo}" alt="" style="max-height:70px;max-width:120px">`:""}<div style="flex:1;text-align:center"><div style="font-size:18px;font-weight:700">${esc(l.name)}</div><div style="font-size:12px">${esc(l.addr)}</div>${l.contact?`<div style="font-size:12px">${esc(l.contact)}</div>`:""}${sec?`<div style="font-size:13px;font-weight:600;margin-top:2px">${esc(sec)}</div>`:""}</div></div>`;
+}
+const lhFoot=()=>LH.footer?`<p class="muted">${esc(LH.footer)}</p>`:"";
+function lhFill(){
+ if(!/^data:image\//.test(LH.logo||""))LH.logo="";
+ $("lh_name").value=LH.name||"";$("lh_addr").value=LH.addr||"";$("lh_contact").value=LH.contact||"";$("lh_section").value=LH.section||"";$("lh_footer").value=LH.footer||"";
+ $("lh_prev").hidden=!LH.logo;if(LH.logo)$("lh_prev").src=LH.logo;
+ if(!$("f_sec").value)$("f_sec").value=LH.section||"";
+}
+$("lh_logo").onchange=e=>{
+ const f=e.target.files[0];if(!f)return;const fr=new FileReader();
+ fr.onload=()=>{const im=new Image();im.onload=()=>{
+  const k=Math.min(1,240/Math.max(im.width,im.height)),c=document.createElement("canvas");c.width=Math.max(1,Math.round(im.width*k));c.height=Math.max(1,Math.round(im.height*k));
+  c.getContext("2d").drawImage(im,0,0,c.width,c.height);
+  let d=c.toDataURL("image/png");if(d.length>150000)d=c.toDataURL("image/jpeg",.85);
+  LH.logo=d;$("lh_prev").src=d;$("lh_prev").hidden=false;$("lh_msg").textContent="লোগো প্রস্তুত। ‘সংরক্ষণ’ চাপুন।"};
+  im.onerror=()=>{$("lh_msg").textContent="ছবিটি পড়া যায়নি।"};im.src=fr.result};
+ fr.readAsDataURL(f);
+};
+$("lh_rm").onclick=()=>{LH.logo="";$("lh_prev").hidden=true;$("lh_logo").value="";$("lh_msg").textContent="লোগো সরানো হয়েছে। ‘সংরক্ষণ’ চাপুন।"};
+$("lh_save").onclick=async()=>{
+ LH.name=$("lh_name").value.trim();LH.addr=$("lh_addr").value.trim();LH.contact=$("lh_contact").value.trim();LH.section=$("lh_section").value.trim();LH.footer=$("lh_footer").value.trim();
+ if(!DB){$("lh_msg").textContent="এই ব্রাউজারে সাময়িকভাবে রাখা হয়েছে (ডেটাবেস চালু নেই)।";return}
+ try{await DB.doc("meta/letterhead").set(LH);$("lh_msg").textContent="সংরক্ষিত।";$("f_sec").value=LH.section}
+ catch(e){$("lh_msg").textContent="সংরক্ষণ ব্যর্থ ("+(e&&e.code||e&&e.message||"ত্রুটি")+")"}
+};
+let DB=null,days=new Map(),plan=null,RES=new Map(),ME=null,canEnter=false,USER=null;
+const rkey=h=>h.replace(/[^A-Za-z0-9_-]/g,c=>"_"+c.charCodeAt(0).toString(16)+"_");
+function eff(H){const q=((RES.get(H.heat)||{}).el||[]).slice();return H.samples.map(x=>{if(x.agt==null&&x.a==null&&q.length){const p=q.shift();return Object.assign({},x,{agt:p[0],a:p[1]})}return x})}
+async function loadRes(){
+ RES.clear();let last="";
+ for(;;){const sn=await DB.collection("results").where("heat",">",last).orderBy("heat").limit(500).get();
+  sn.docs.forEach(x=>{const v=x.data();if(v&&v.heat)RES.set(v.heat,v)});
+  if(sn.size<500)break;last=sn.docs[sn.size-1].data().heat}
+}
+const pad=n=>String(n).padStart(2,"0");
+const setS=t=>{$("status").textContent=t;$("hstat").textContent=t};
+function buildHeats(){
+ const map=new Map();
+ [...days.keys()].sort().forEach(d=>days.get(d).forEach(r=>{
+  const s={date:d,dia:r[1],mass:r[2],ys:r[3],ts:r[4],agt:r[5],a:r[6],ch:{c:r[7],si:r[8],mn:r[9],p:r[10],s:r[11],ce:r[12]}};
+  let H=map.get(r[0]);if(!H){H={heat:r[0],date:d,samples:[],ch:Object.assign({},s.ch)};map.set(r[0],H)}
+  H.samples.push(s);CK.forEach(k=>{if(H.ch[k]==null&&s.ch[k]!=null)H.ch[k]=s.ch[k]});
+ }));
+ heats=[...map.values()].sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:0);
+ const cur=$("dia").value;$("dia").length=1;
+ [...new Set(heats.flatMap(h=>h.samples.map(s=>s.dia)).filter(x=>x!=null&&x<=50))].sort((a,b)=>a-b).forEach(d=>$("dia").add(new Option(d,d)));
+ $("dia").value=cur;
+ const has=heats.length>0;
+ if(has){const ks=[...days.keys()].sort();setS(heats.length+"টি Heat, "+days.size+" দিনের ডেটা। সর্বশেষ তারিখ: "+fd(ks[ks.length-1])+(DB?"":" (সংরক্ষণ ছাড়া, শুধু এই ব্রাউজারে)"))}
+ else setS(DB?"ডেটাবেসে এখনো ডেটা নেই। Editor কমন ফাইল আপলোড করে প্রথম সংরক্ষণ করুন।":"ডেটা নেই।");
+ render();
+}
+async function loadDb(){
+ setS("ডেটাবেস থেকে লোড হচ্ছে…");days.clear();let last="";
+ for(;;){
+  const snap=await DB.collection("days").where("d",">",last).orderBy("d").limit(500).get();
+  snap.docs.forEach(x=>{const v=x.data();if(v&&v.rows)days.set(v.d,v.rows)});
+  if(snap.size<500)break;last=snap.docs[snap.size-1].data().d;
+ }
+}
+function parseBuf(buf){
+ const wb=XLSX.read(buf,{type:"array",sheets:"MTC DATA"}),ws=wb.Sheets["MTC DATA"];
+ if(!ws)throw new Error("‘MTC DATA’ শিট পাওয়া যায়নি");
+ const js=XLSX.utils.sheet_to_json(ws,{header:1,raw:true}),by=new Map();let bad=0,und=0;
+ for(let i=1;i<js.length;i++){
+  const r=js[i],h=String(r[1]==null?"":r[1]).trim();if(!h)continue;
+  const ys=num(r[4]),ts=num(r[5]);if(ys==null||ts==null){bad++;continue}
+  let key=null;if(typeof r[0]==="number"){const p=XLSX.SSF.parse_date_code(r[0]);if(p)key=p.y+"-"+pad(p.m)+"-"+pad(p.d)}
+  if(!key){und++;continue}
+  if(!by.has(key))by.set(key,[]);
+  by.get(key).push([h,num(r[2]),num(r[3]),ys,ts,num(r[7]),num(r[8]),num(r[9]),num(r[10]),num(r[11]),num(r[12]),num(r[13]),num(r[14])]);
+ }
+ return{by,bad,und};
+}
+$("file").onchange=async e=>{
+ const f=e.target.files[0];if(!f)return;
+ $("plan").textContent="ফাইল পড়া হচ্ছে… (বড় ফাইল, কয়েক সেকেন্ড লাগতে পারে)";$("sync").hidden=true;
+ try{
+  const buf=await f.arrayBuffer();await new Promise(r=>setTimeout(r,30));
+  const {by,bad,und}=parseBuf(buf);
+  const nw=[],ch=[];let same=0;
+  RETSK=0;if(RET)[...by.keys()].forEach(d=>{if(d<RET){by.delete(d);RETSK++}});
+  by.forEach((rows,d)=>{if(!days.has(d))nw.push(d);else if(JSON.stringify(days.get(d))!==JSON.stringify(rows))ch.push(d);else same++});
+  const absent=[...days.keys()].filter(d=>!by.has(d)).length;
+  plan={by,todo:[...nw,...ch]};
+  $("plan").textContent="নতুন: "+nw.length+" দিন, পরিবর্তিত: "+ch.length+" দিন, অপরিবর্তিত: "+same+" দিন"+(absent?"। ডেটাবেসে আছে কিন্তু এই ফাইলে নেই: "+absent+" দিন (অক্ষত থাকবে)":"")+(RETSK?"। সংরক্ষিত সীমার ("+fd(RET)+") আগের "+RETSK+" দিন বাদ":"")+(bad||und?"। বাদ: "+bad+" সারিতে YS/TS নেই, "+und+" সারিতে তারিখ নেই":"")+(ch.length?"। সতর্কতা: পরিবর্তিত তারিখের পুরনো ডেটা নতুন ফাইলের ডেটা দিয়ে বদলে যাবে।":"");
+  if(plan.todo.length){$("sync").hidden=false;$("sync").textContent=DB?"ডেটাবেসে সংরক্ষণ করুন ("+plan.todo.length+" দিন)":"লোড করুন ("+plan.todo.length+" দিন)"}
+ }catch(err){$("plan").textContent="ফাইল পড়া যায়নি: "+err.message}
+};
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function saveDay(d,rows){
+ for(let t=1;t<=5;t++){
+  try{await DB.doc("days/"+d).set({d:d,n:rows.length,rows:rows});return true}
+  catch(e){if(e&&(e.code==="resource_exhausted"||e.code==="unavailable")&&t<5)await wait(800*t+Math.random()*400);else{return e&&e.code==="quota_exceeded"?"quota":false}}
+ }
+}
+$("sync").onclick=async()=>{
+ if(!plan)return;$("sync").disabled=true;const todo=plan.todo.slice();let done=0,fail=0,stop=false;
+ if(DB){
+  const q=todo.slice();
+  const worker=async()=>{while(q.length&&!stop){const d=q.shift(),rows=plan.by.get(d),r=await saveDay(d,rows);
+   if(r===true){days.set(d,rows);done++}else{fail++;if(r==="quota")stop=true}
+   $("plan").textContent="সংরক্ষণ হচ্ছে… "+done+"/"+todo.length+(fail?" (ব্যর্থ "+fail+")":"")}};
+  await Promise.all([worker(),worker(),worker()]);
+ }else{todo.forEach(d=>{days.set(d,plan.by.get(d));done++})}
+ $("plan").textContent="সম্পন্ন: "+done+" দিন"+(DB?" সংরক্ষিত":" লোড হয়েছে")+(fail?", ব্যর্থ "+fail+" দিন"+(stop?" (ডেটাবেসের সীমা পূর্ণ)":" (আবার চেষ্টা করুন)"):"")+"।";
+ plan=null;$("sync").hidden=true;$("sync").disabled=false;$("file").value="";buildHeats();
+};
+function entryHtml(H){
+ if(!DB)return "";
+ if(!canEnter)return '<p class="muted">ফল রেকর্ড করার অনুমতি আপনার নেই।</p><div id="e_hist"></div>';
+ const R=RES.get(H.heat)||{},el=R.el||[],o=v=>["Satisfactory","Unsatisfactory"].map(x=>`<option ${v===x?"selected":""}>${x}</option>`).join("");
+ let r="";for(let i=0;i<3;i++){const p=el[i]||[];r+=`<div class="row" style="margin-top:6px"><label>Agt % (${i+1})<input class="e_agt" type="number" step="0.1" value="${p[0]==null?"":p[0]}"></label><label>A % (${i+1})<input class="e_a" type="number" step="0.1" value="${p[1]==null?"":p[1]}"></label></div>`}
+ return `<h3 style="margin:16px 0 6px;font-size:15px">প্রকৃত পরীক্ষার ফল রেকর্ড</h3><p class="muted">মেশিনে যা মাপা হয়েছে শুধু তাই লিখুন। ফাঁকা রাখলে ‘রেকর্ড নেই’ থাকবে।</p>
+ <div class="row"><label>Bend<select id="e_bend"><option value="">—</option>${o(R.bend)}</select></label><label>Re-bend<select id="e_rebend"><option value="">—</option>${o(R.rebend)}</select></label></div>${r}
+ <div class="row" style="margin-top:8px"><label>নোট<input id="e_note" style="min-width:240px"></label><button id="e_save">সংরক্ষণ</button><span id="e_msg" class="muted"></span></div><div id="e_hist"></div>`;
+}
+function bindEntry(H){
+ const sv=$("e_save");
+ if(sv)sv.onclick=async()=>{
+  const ag=[...document.querySelectorAll(".e_agt")],aa=[...document.querySelectorAll(".e_a")],el=[];
+  ag.forEach((x,i)=>{const a=num(x.value),b=num(aa[i].value);if(a!=null||b!=null)el.push([a,b])});
+  const doc={heat:H.heat,bend:$("e_bend").value||null,rebend:$("e_rebend").value||null,el:el,by:ME,at:Date.now()};
+  sv.disabled=true;$("e_msg").textContent="সংরক্ষণ হচ্ছে…";
+  try{
+   await DB.doc("results/"+rkey(H.heat)).set(doc);RES.set(H.heat,doc);
+   await DB.collection("audit").add({t:doc.at,heat:H.heat,by:ME,note:$("e_note").value.slice(0,200),snap:doc});
+   render();detail(H);
+  }catch(e){$("e_msg").textContent="ব্যর্থ: "+(e&&e.code||e&&e.message);sv.disabled=false}
+ };
+ histLoad(H);
+}
+async function histLoad(H){
+ const box=$("e_hist");if(!box||!DB)return;
+ try{
+  const sn=await DB.collection("audit").where("heat","==",H.heat).get(),L=sn.docs.map(x=>x.data()).sort((a,b)=>b.t-a.t).slice(0,8);
+  if(!L.length){box.innerHTML='<p class="muted">এই Heat-এর কোনো রেকর্ড-ইতিহাস নেই।</p>';return}
+  let names={};try{names=await USER.profiles([...new Set(L.map(x=>x.by).filter(Boolean))])}catch(e){}
+  box.innerHTML='<p class="muted" style="margin-top:10px">সাম্প্রতিক পরিবর্তন:</p><table><thead><tr><th>সময়</th><th>কে</th><th>Bend</th><th>Re-bend</th><th>প্রসারণ (Agt/A)</th><th>নোট</th></tr></thead><tbody>'+L.map(x=>{const sn=x.snap||{},nm=(names[x.by]&&names[x.by].name)||"ব্যবহারকারী";return `<tr><td>${new Date(x.t).toLocaleString("en-GB")}</td><td>${esc(nm)}</td><td>${esc(sn.bend||"—")}</td><td>${esc(sn.rebend||"—")}</td><td>${esc((sn.el||[]).map(p=>fv(p[0],1)+"/"+fv(p[1],1)).join(", ")||"—")}</td><td>${esc(x.note||"")}</td></tr>`}).join("")+"</tbody></table>";
+ }catch(e){box.innerHTML=""}
+}
+// যাচাই: কোনো মান বদলানো হয় না, শুধু তুলনা
+function evalSample(s,g){
+ const S=STD[g],o={};
+ o.ys=(s.ys>=S.ys[0]&&(S.ys[1]==null||s.ys<=S.ys[1]))?"ok":"fail";
+ o.r=s.ts/s.ys>=S.r-1e-9?"ok":"fail";
+ o.agt=s.agt==null?"na":(s.agt>=S.agt?"ok":"fail");
+ o.a=s.a==null?"na":(s.a>=S.a?"ok":"fail");
+ return o;
+}
+function evalChem(H,g){
+ const o={};CK.forEach(k=>{const lim=STD[g].ch[k];o[k]=lim==null?"-":H.ch[k]==null?"na":(H.ch[k]<=lim?"ok":"fail")});return o;
+}
+function status(H,g){
+ const S=STD[g],R=RES.get(H.heat)||{},el=R.el||[];let fail=false,inc=false;
+ H.samples.forEach(x=>{const e=evalSample(x,g);if(e.ys==="fail"||e.r==="fail")fail=true});
+ const ag=H.samples.map(x=>x.agt).concat(el.map(x=>x[0])).filter(v=>v!=null),aa=H.samples.map(x=>x.a).concat(el.map(x=>x[1])).filter(v=>v!=null);
+ if(ag.some(v=>v<S.agt)||aa.some(v=>v<S.a))fail=true;
+ if(!ag.length||!aa.length)inc=true;
+ if(R.bend==="Unsatisfactory"||R.rebend==="Unsatisfactory")fail=true;
+ Object.values(evalChem(H,g)).forEach(v=>{if(v==="fail")fail=true;if(v==="na")inc=true});
+ return fail?"FAIL":inc?"INC":"PASS";
+}
+const label={PASS:"PASS",FAIL:"FAIL",INC:"তথ্য অসম্পূর্ণ"};
+
+function render(){
+ const g=$("grade").value,q=$("q").value.trim().toLowerCase(),d1=$("d1").value||null,d2=$("d2").value||null,dia=$("dia").value;
+ view=heats.filter(h=>(!q||h.heat.toLowerCase().includes(q))&&h.samples.some(s=>(!d1||s.date>=d1)&&(!d2||s.date<=d2)&&(!dia||String(s.dia)===dia)));
+ $("count").textContent=view.length+"টি Heat পাওয়া গেছে"+(view.length>200?" (প্রথম ২০০টি দেখানো হচ্ছে, ফিল্টার সংকীর্ণ করুন)":"");
+ $("list").tBodies[0].innerHTML=view.slice(0,200).map((h,i)=>{
+  const st=status(h,g),ds=[...new Set(h.samples.map(s=>s.dia))].join(", ");
+  return `<tr><td><input type="checkbox" data-h="${esc(h.heat)}" ${selected.has(h.heat)?"checked":""}></td><td>${esc(h.heat)}</td><td>${fd(h.date)}</td><td>${esc(ds)}</td><td>${h.samples.length}</td><td><span class="badge ${st}">${label[st]}</span></td><td><button class="sec" data-v="${i}">দেখুন</button></td></tr>`;
+ }).join("");
+ renderSel();
+}
+["q","d1","d2","dia","grade"].forEach(id=>$(id).addEventListener("input",()=>{render();$("detailsec").hidden=true}));
+$("list").addEventListener("click",e=>{
+ const c=e.target.closest("input[data-h]");
+ if(c){c.checked?selected.add(c.dataset.h):selected.delete(c.dataset.h);renderSel();return}
+ const b=e.target.closest("button[data-v]");if(b)detail(view[+b.dataset.v]);
+});
+
+function cell(v,st,p){return `<td class="${st==="fail"?"f":st==="na"?"n":""}">${fv(v,p)}</td>`}
+function detail(H){
+ const g=$("grade").value,S=STD[g];
+ $("dtitle").textContent=H.heat+" ("+g+" অনুযায়ী যাচাই)";
+ let t=`<table><thead><tr><th>তারিখ</th><th>ব্যাস</th><th>kg/m</th><th>YS</th><th>TS</th><th>TS/YS</th><th>Agt</th><th>A</th></tr><tr><th colspan="3">প্রয়োজনীয় মান</th><th>${S.ys[0]}${S.ys[1]?"–"+S.ys[1]:" min"}</th><th>—</th><th>${S.r} min</th><th>${S.agt} min</th><th>${S.a} min</th></tr></thead><tbody>`;
+ eff(H).forEach(s=>{const e=evalSample(s,g);t+=`<tr><td>${fd(s.date)}</td><td>${fv(s.dia)}</td><td>${fv(s.mass,3)}</td>${cell(s.ys,e.ys)}<td>${fv(s.ts)}</td>${cell(s.ts/s.ys,e.r,2)}${cell(s.agt,e.agt,1)}${cell(s.a,e.a,1)}</tr>`});
+ const ec=evalChem(H,g);
+ t+=`</tbody></table><p></p><table><thead><tr>${CK.map(k=>`<th>${k.toUpperCase()}</th>`).join("")}</tr><tr>${CK.map(k=>`<th>${S.ch[k]!=null?S.ch[k]+" max":"—"}</th>`).join("")}</tr></thead><tbody><tr>${CK.map(k=>cell(H.ch[k],ec[k],k==="ce"?3:3)).join("")}</tr></tbody></table><p class="muted">ফাঁকা (—) মানে কমন ফাইলে ফলাফল নেই। এমন ক্ষেত্রে ‘তথ্য অসম্পূর্ণ’ দেখায়, মান বানানো হয় না।</p>`;
+ $("dbody").innerHTML=t+entryHtml(H);bindEntry(H);$("detailsec").hidden=false;$("detailsec").scrollIntoView({behavior:"smooth"});
+}
+
+$("gen").onclick=()=>{
+ const g=$("grade").value,S=STD[g],hs=heats.filter(h=>selected.has(h.heat));
+ if(!hs.length){alert("অন্তত একটি Heat টিক দিন।");return}
+ const v=id=>esc($(id).value);
+ const dd=fd($("f_ddate").value);
+ let n=0,rows="";
+ hs.forEach(h=>{const st=status(h,g);eff(h).forEach((s,i)=>{n++;
+  rows+=`<tr><td>${n}</td><td>${i?"":esc(h.heat)}</td><td>${fd(s.date)}</td><td>${fv(s.dia)}</td><td>${fv(s.mass,3)}</td><td>${s.ys}</td><td>${s.ts}</td><td>${(s.ts/s.ys).toFixed(2)}</td><td>${fv(s.agt,1)}</td><td>${fv(s.a,1)}</td><td>${i?"":esc((RES.get(h.heat)||{}).bend||"—")}</td><td>${i?"":esc((RES.get(h.heat)||{}).rebend||"—")}</td>${CK.map(k=>`<td>${i?"":fv(h.ch[k],3)}</td>`).join("")}<td>${i?"":label[st]}</td></tr>`})});
+ $("cert").innerHTML=lhHead()+`<h3>Tensile &amp; Chemical Composition Test Results of Ribbed Bars</h3>
+ <div class="meta"><div>Party Name: ${v("f_party")}</div><div>Ref No.: ${v("f_ref")}</div><div>Delivery Address: ${v("f_addr")}</div><div>Transport No.: ${v("f_tno")}</div><div>Delivery No.: ${v("f_dno")}</div><div>Date of Delivery: ${dd}</div><div>Frog Mark: GPH / ${esc(g)}</div></div>
+ <div class="scroll"><table><thead><tr><th>SL</th><th>Heat No.</th><th>Date of Testing</th><th>Dia (mm)</th><th>kg/m</th><th>YS (MPa)</th><th>TS (MPa)</th><th>TS/YS</th><th>Agt %</th><th>A %</th><th>Bend</th><th>Re-bend</th><th>C</th><th>Si</th><th>Mn</th><th>P</th><th>S</th><th>CE</th><th>Result</th></tr>
+ <tr><th colspan="5">Requirement (BDS ISO 6935-2:2021)</th><th>${S.ys[0]}${S.ys[1]?"–"+S.ys[1]:" min"}</th><th>—</th><th>${S.r} min</th><th>${S.agt} min</th><th>${S.a} min</th><th></th><th></th>${CK.map(k=>`<th>${S.ch[k]!=null?S.ch[k]+" max":"—"}</th>`).join("")}<th></th></tr></thead><tbody>${rows}</tbody></table></div>
+ <p class="muted">সব মান পরীক্ষায় প্রাপ্ত মান অনুযায়ী। ‘—’ মানে সংশ্লিষ্ট ফলাফল রেকর্ড করা হয়নি। Bend/Re-bend: ‘—’ মানে ফল রেকর্ড করা হয়নি।</p>
+ <p>Prepared by: ${v("f_by")}</p>`+lhFoot();
+ $("certsec").hidden=false;$("certsec").scrollIntoView({behavior:"smooth"});
+};
+$("print").onclick=()=>{try{window.print()}catch(e){}alert("প্রিন্ট জানালা না এলে ‘প্রিন্ট/PDF-এর জন্য ডাউনলোড (HTML)’ বোতাম ব্যবহার করুন।")};
+async function dlSave(name,data){
+ try{const dl=await claude.use("downloads");if(!dl){alert("এখানে ডাউনলোড সুবিধা চালু নেই।");return}await dl.save({filename:name,data:data})}
+ catch(e){if(!(e&&e.code==="declined"))alert("ডাউনলোড হয়নি ("+(e&&e.code||"ত্রুটি")+")")}
+}
+const stamp=()=>new Date().toISOString().slice(0,10);
+$("dl_html").onclick=()=>{
+ const body=$("cert").innerHTML;
+ const doc='<!doctype html><html lang="bn"><head><meta charset="utf-8"><title>MTC Certificate</title><style>body{font:13px/1.5 "Noto Sans Bengali",system-ui,sans-serif;margin:14px;color:#000}table{border-collapse:collapse;width:100%;font-size:11px}th,td{border:1px solid #555;padding:3px 5px;text-align:center}th{background:#eee}h3{text-align:center}.meta{display:grid;grid-template-columns:repeat(3,1fr);gap:2px 16px;font-size:12px;margin:8px 0}.muted{font-size:11px;color:#444}@page{size:A4 landscape;margin:10mm}@media print{.np{display:none}}</style></head><body><button class="np" onclick="window.print()">প্রিন্ট / PDF সংরক্ষণ</button>'+body+'</body></html>';
+ dlSave("MTC_certificate_"+stamp()+".html",doc);
+};
+$("dl_xlsx").onclick=()=>{
+ const t=document.querySelector("#cert table");if(!t)return;
+ const wb=XLSX.utils.table_to_book(t,{raw:true}),ws=wb.Sheets[wb.SheetNames[0]];
+ XLSX.utils.sheet_add_aoa(ws,[[],["Organization",LH.name],["Address",LH.addr],["Section",$("f_sec").value],["Party Name",$("f_party").value],["Delivery Address",$("f_addr").value],["Delivery No.",$("f_dno").value],["Transport No.",$("f_tno").value],["Date of Delivery",$("f_ddate").value],["Ref No.",$("f_ref").value],["Prepared by",$("f_by").value]],{origin:-1});
+ dlSave("MTC_certificate_"+stamp()+".xlsx",XLSX.write(wb,{bookType:"xlsx",type:"array"}));
+};
+function route(){
+ const h=(location.hash||"#search").slice(1),pg=["search","report","data"].indexOf(h)>=0?h:"search";
+ document.body.dataset.page=pg;
+ document.querySelectorAll("#nav a").forEach(a=>a.classList.toggle("on",a.getAttribute("href")==="#"+pg));
+}
+document.querySelectorAll("#nav a").forEach(a=>a.addEventListener("click",e=>{e.preventDefault();location.hash=a.getAttribute("href");route();window.scrollTo(0,0)}));
+addEventListener("hashchange",route);route();
+let RET="",RETSK=0;
+const showRet=()=>{$("pg_ret").textContent=RET?"বর্তমান সংরক্ষিত সীমা: "+fd(RET)+"। এর আগের তারিখের ডেটা আপলোডে বাদ যায়।":"";$("pg_clr").hidden=!RET};
+const pgKeys=()=>{const c=$("pg_date").value;return c?[...days.keys()].filter(d=>d<c).sort():[]};
+function pgGone(c){const keep=new Set(),gone=new Set();days.forEach((rows,d)=>{if(d>=c)rows.forEach(r=>keep.add(r[0]))});days.forEach((rows,d)=>{if(d<c)rows.forEach(r=>{if(!keep.has(r[0]))gone.add(r[0])})});return gone}
+$("pg_prev").onclick=()=>{
+ const k=pgKeys(),c=$("pg_date").value;$("pg_go").hidden=true;
+ if(!c){$("pg_info").textContent="একটি তারিখ বাছুন।";return}
+ if(!k.length){$("pg_info").textContent="এই তারিখের আগে কোনো ডেটা নেই।";return}
+ if(k.length===days.size){$("pg_info").textContent="এই তারিখে সব ডেটাই মুছে যাবে, তাই অনুমতি নেই। আরও পরের কোনো তারিখ ও সর্বশেষ ডেটা রেখে তারিখ বাছুন।";return}
+ let n=0;k.forEach(d=>n+=days.get(d).length);
+ const g=pgGone(c),r=[...g].filter(h=>RES.has(h)).length;
+ $("pg_info").textContent=fd(k[0])+" থেকে "+fd(k[k.length-1])+": "+k.length+" দিন, "+n+" সারি মুছবে। এর মধ্যে "+g.size+"টি Heat পুরোপুরি বাদ যাবে"+(r?", তাদের মধ্যে "+r+"টির রেকর্ড করা Bend/প্রসারণ ফলও মুছবে":"")+"। মুছলে আর ফেরানো যাবে না, আগে ব্যাকআপ নামান।";
+ $("pg_go").hidden=false;$("pg_conf").value="";
+};
+$("pg_bak").onclick=async()=>{
+ try{
+  const dl=await claude.use("downloads");if(!dl){$("pg_info").textContent="ডাউনলোড সুবিধা চালু নেই।";return}
+  const c=$("pg_date").value,L=["Date,Heat No.,Dia,kg/m,YS,TS,Agt,A,C,Si,Mn,P,S,CE"];
+  pgKeys().forEach(d=>days.get(d).forEach(r=>L.push([d].concat(r.map(v=>v==null?"":/[",\n]/.test(String(v))?'"'+String(v).replace(/"/g,'""')+'"':v)).join(","))));
+  await dl.save({filename:"MTC_backup_before_"+c+".csv",data:"\ufeff"+L.join("\n")});
+  $("pg_info").textContent+=" ব্যাকআপ সংরক্ষিত।";
+ }catch(e){$("pg_info").textContent+=" ব্যাকআপ হয়নি ("+(e&&e.code||"ত্রুটি")+")।"}
+};
+async function delDoc(path){
+ for(let t=1;t<=5;t++){try{await DB.doc(path).delete();return true}catch(e){if(e&&(e.code==="resource_exhausted"||e.code==="unavailable")&&t<5)await wait(800*t+Math.random()*400);else return false}}
+}
+$("pg_del").onclick=async()=>{
+ const c=$("pg_date").value,k=pgKeys();
+ if(!k.length||k.length===days.size)return;
+ if($("pg_conf").value.trim()!=="মুছুন"){$("pg_info").textContent="নিশ্চিত করতে ঘরে ঠিক ‘মুছুন’ লিখুন।";return}
+ $("pg_del").disabled=true;const g=pgGone(c),q=k.slice(),total=k.length;let done=0,fail=0;
+ try{await DB.doc("meta/retention").set({cutoff:c>RET?c:RET,at:Date.now(),by:ME});RET=c>RET?c:RET}catch(e){$("pg_info").textContent="সীমা সংরক্ষণ ব্যর্থ, কিছু মোছা হয়নি।";$("pg_del").disabled=false;return}
+ const w=async()=>{while(q.length){const d=q.shift();if(await delDoc("days/"+d)){days.delete(d);done++}else fail++;$("pg_info").textContent="মোছা হচ্ছে… "+done+"/"+total+(fail?" (ব্যর্থ "+fail+")":"")}};
+ await Promise.all([w(),w(),w()]);
+ let rd=0;for(const h of g){if(RES.has(h)&&await delDoc("results/"+rkey(h))){RES.delete(h);rd++}}
+ try{await DB.collection("audit").add({t:Date.now(),heat:"(পুরনো ডেটা মোছা)",by:ME,note:fd(c)+" এর আগের "+done+" দিনের ডেটা মোছা হয়েছে, "+rd+"টি ফল-রেকর্ড মোছা হয়েছে",snap:{}})}catch(e){}
+ $("pg_info").textContent="সম্পন্ন: "+done+" দিনের ডেটা মোছা হয়েছে"+(fail?", ব্যর্থ "+fail+" দিন (আবার চেষ্টা করুন)":"")+"।";
+ $("pg_go").hidden=true;$("pg_del").disabled=false;try{const m=await DB.doc("meta/letterhead").get();if(m.exists)Object.assign(LH,m.data())}catch(e){}buildHeats();showRet();lhFill();
+};
+$("pg_clr").onclick=async()=>{try{await DB.doc("meta/retention").delete();RET="";showRet()}catch(e){}};
+(async()=>{
+ try{
+  if(!window.claude||!claude.use){setS("স্থানীয় মোড: আপলোড করুন।");$("upd").hidden=false;return}
+  const [db,user]=await Promise.all([claude.use("db"),claude.use("user")]);
+  DB=db;
+  if(!DB){setS("ডেটাবেস চালু নেই (সাইন-ইন প্রয়োজন হতে পারে)। শুধু এই ব্রাউজারে ফাইল লোড করা যাবে।");$("upd").hidden=false;return}
+  USER=user;const ed=user?await user.canEdit():false;
+  if(user){ME=(await user.me()).id;canEnter=(await user.can("data.write"))!==false}
+  await loadDb();await loadRes();try{const m=await DB.doc("meta/retention").get();if(m.exists)RET=m.data().cutoff||""}catch(e){}buildHeats();showRet();
+  if(ed){$("upd").hidden=false;if(!days.size){location.hash="#data";route()}}
+  else{document.querySelector('#nav a[href="#data"]').style.display="none";if(!days.size)setS("ডেটা এখনো আপলোড হয়নি। Editor আপলোড করবেন।")}
+ }catch(e){setS("ডেটাবেস লোড ব্যর্থ ("+(e&&e.code||e&&e.message||"অজানা")+")।");$("upd").hidden=false}
+})();
+</script>
+</body>
+</html>

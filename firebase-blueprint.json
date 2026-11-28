@@ -1,0 +1,118 @@
+{
+  "entities": {
+    "AllowlistUser": {
+      "title": "AllowlistUser",
+      "description": "Approved user account authorized by Admin to access the MTC System.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$",
+          "description": "Lowercase normalized email address matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Full name or team label of the authorized QC team member."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "operator"],
+          "description": "Access role: admin manages users & settings; operator runs lab entry & certificates."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this account currently has active access."
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Email of the admin who approved or added this user."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional designation or plant note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the allowlist record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the allowlist record was last modified."
+        }
+      },
+      "required": ["email", "displayName", "role", "active", "addedBy", "createdAt", "updatedAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Pending access request submitted by a verified signed-in user awaiting Admin approval.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$",
+          "description": "Lowercase normalized email address matching the document ID."
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the requester."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Requester display name."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "description": "Current approval state."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional note from requester (e.g. department/plant)."
+        },
+        "requestedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when access was requested."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when request status changed."
+        }
+      },
+      "required": ["email", "uid", "displayName", "status", "requestedAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/allowlist/{emailId}": {
+      "schema": {
+        "$ref": "#/entities/AllowlistUser"
+      },
+      "description": "Admin-managed allowlist controlling which verified accounts may enter the MTC System."
+    },
+    "/accessRequests/{emailId}": {
+      "schema": {
+        "$ref": "#/entities/AccessRequest"
+      },
+      "description": "Requests submitted by unapproved verified users asking an Admin for access."
+    }
+  }
+}

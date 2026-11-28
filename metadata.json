@@ -1,0 +1,6 @@
+{
+  "name": "MTC সিস্টেম — Mill Test Certificate & QA Lab",
+  "description": "কমন ফাইল থেকে Heat অনুসন্ধান, BDS ISO 6935-2:2021 স্ট্যান্ডার্ড যাচাই, ল্যাব ফলাফল সংরক্ষণ এবং সার্টিফিকেট রিপোর্ট তৈরির আধুনিক সিস্টেম।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
