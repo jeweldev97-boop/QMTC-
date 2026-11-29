@@ -23,8 +23,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'GPH Ispat MTC & QA Lab',
-          short_name: 'MTC Lab',
+          name: 'QMTC lab',
+          short_name: 'QMTC lab',
           description:
             'Manufacturer Test Certificate (MTC) system for Heat search, BDS ISO 6935-2:2021 compliance verification, laboratory entry, and PDF certificate generation.',
           theme_color: '#ffffff',

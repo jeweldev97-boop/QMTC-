@@ -1405,7 +1405,7 @@ export default function App() {
         <footer className="no-print border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 px-4 sm:px-6 py-3">
           <div className="w-full max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span>
-              &copy; {new Date().getFullYear()} {headerBrandName}. All rights reserved.
+              &copy; {new Date().getFullYear()} QMTC lab. All rights reserved.
             </span>
             <span className="inline-flex items-baseline gap-1">
               <span>Developed by</span>
