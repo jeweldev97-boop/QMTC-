@@ -64,6 +64,8 @@ interface SettingsViewProps {
   daysMap: Map<string, RawDayRow[]>;
   resultsMap: Map<string, ManualResult>;
   retentionCutoff: string;
+  reportRetentionDays: number;
+  onSaveReportRetentionDays: (days: number) => Promise<void>;
   letterhead: Letterhead;
   signatories: Signatory[];
   rightSignatory: RightSignatory;
@@ -228,6 +230,8 @@ export function SettingsView({
   daysMap,
   resultsMap,
   retentionCutoff,
+  reportRetentionDays,
+  onSaveReportRetentionDays,
   letterhead,
   signatories,
   rightSignatory,
@@ -273,12 +277,14 @@ export function SettingsView({
   const [formulaForm, setFormulaForm] = useState<CalcConfig>(calcConfig);
   const [formulaMsg, setFormulaMsg] = useState('');
 
-  // Purge states
+  // Purge & Report Retention states
   const [purgeDate, setPurgeDate] = useState('');
   const [purgeInfo, setPurgeInfo] = useState('');
   const [purgePreviewReady, setPurgePreviewReady] = useState(false);
   const [purgeConfirmText, setPurgeConfirmText] = useState('');
   const [purging, setPurging] = useState(false);
+  const [savingReportRetention, setSavingReportRetention] = useState(false);
+  const [reportRetentionMsg, setReportRetentionMsg] = useState('');
 
   // Letterhead states
   const [lhForm, setLhForm] = useState<Letterhead>(letterhead);
@@ -2438,20 +2444,108 @@ export function SettingsView({
         title={`${t(lang, 'purgeTitle')}${scopedTag}`}
         subtitle={
           lang === 'en'
-            ? 'Export old records to CSV and permanently delete data before a selected date.'
-            : 'নির্দিষ্ট তারিখের আগের পুরোনো ডেটা CSV ব্যাকআপ রেখে স্থায়ীভাবে মুছে ফেলুন।'
+            ? 'Configure auto-cleanup for Saved MTC Reports (60/90 days or Off) and optionally archive/delete old Excel dates.'
+            : 'তৈরি হওয়া MTC রিপোর্টের অটো-ডিলিট সময়সীমা (৬০/৯০ দিন বা বন্ধ) সেট করুন এবং চাইলে পুরোনো Excel ডেটা মুছুন।'
         }
         summary={
-          retentionCutoff
-            ? `Cutoff: ${formatDateDisplay(retentionCutoff)}`
+          reportRetentionDays > 0
+            ? lang === 'en'
+              ? `Reports: ${reportRetentionDays}d`
+              : `রিপোর্ট: ${reportRetentionDays} দিন`
             : lang === 'en'
-            ? `${daysMap.size} days stored`
-            : `${daysMap.size} দিন সংরক্ষিত`
+            ? 'Reports: Off'
+            : 'রিপোর্ট: স্থায়ী'
         }
         isOpen={openSections.has('purge')}
         onToggle={toggleSection}
       >
+        <div className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/50 dark:bg-blue-950/30 p-4 space-y-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {lang === 'en'
+                ? 'Saved MTC Reports Auto-Delete Policy (Report Archive Only)'
+                : 'সংরক্ষিত MTC রিপোর্ট অটো-ডিলিট নীতি (শুধু তৈরি রিপোর্টের জন্য)'}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+              {lang === 'en'
+                ? 'Automatically deletes only archived generated MTC reports older than the selected limit. Your Excel Common File data is NEVER auto-deleted.'
+                : 'নির্ধারিত সময় পার হলে শুধুমাত্র তৈরি হওয়া MTC রিপোর্টগুলো অটো-ডিলিট হবে। আপনার মূল Excel কমন ফাইল কখনোই অটো-ডিলিট হবে না।'}
+            </p>
+          </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            {[
+              {
+                days: 90,
+                labelEn: '90 Days / 3 Months (Default)',
+                labelBn: '৯০ দিন / ৩ মাস (ডিফল্ট)',
+              },
+              {
+                days: 60,
+                labelEn: '60 Days / 2 Months',
+                labelBn: '৬০ দিন / ২ মাস',
+              },
+              {
+                days: 0,
+                labelEn: 'Off (Keep Forever)',
+                labelBn: 'বন্ধ (স্থায়ী সংরক্ষণ)',
+              },
+            ].map((opt) => {
+              const active = reportRetentionDays === opt.days;
+              return (
+                <button
+                  key={opt.days}
+                  type="button"
+                  disabled={savingReportRetention}
+                  onClick={async () => {
+                    setSavingReportRetention(true);
+                    setReportRetentionMsg('');
+                    try {
+                      await onSaveReportRetentionDays(opt.days);
+                      setReportRetentionMsg(
+                        lang === 'en'
+                          ? opt.days === 0
+                            ? 'Auto-delete disabled. Reports will stay until deleted manually.'
+                            : `Saved reports older than ${opt.days} days will auto-delete.`
+                          : opt.days === 0
+                          ? 'অটো-ডিলিট বন্ধ করা হয়েছে। রিপোর্ট স্থায়ীভাবে সংরক্ষিত থাকবে।'
+                          : `${opt.days} দিনের পুরোনো তৈরি রিপোর্ট স্বয়ংক্রিয়ভাবে মুছে যাবে।`
+                      );
+                    } catch {
+                      setReportRetentionMsg(
+                        lang === 'en'
+                          ? 'Failed to update retention setting.'
+                          : 'সেটিংস সংরক্ষণ করা যায়নি।'
+                      );
+                    } finally {
+                      setSavingReportRetention(false);
+                    }
+                  }}
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-60 ${
+                    active
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {lang === 'en' ? opt.labelEn : opt.labelBn}
+                </button>
+              );
+            })}
+          </div>
+
+          {reportRetentionMsg && (
+            <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+              {reportRetentionMsg}
+            </p>
+          )}
+        </div>
+
+        <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-3">
+            {lang === 'en'
+              ? 'Manual Excel Common File Cleanup (Admin Only)'
+              : 'ম্যানুয়াল Excel কমন ফাইল ডিলিট (শুধু অ্যাডমিন)'}
+          </h3>
         <div className="flex flex-wrap items-end gap-3">
           <label className="block space-y-1">
             <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
@@ -2533,6 +2627,7 @@ export function SettingsView({
             </button>
           </div>
         )}
+        </div>
       </SettingsAccordion>
 
       {/* 8. Full Backup Export / Import (JSON) */}

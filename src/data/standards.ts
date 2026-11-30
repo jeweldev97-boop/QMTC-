@@ -1,12 +1,15 @@
 import type {
   CalcConfig,
   CellEval,
+  CertificateHeatGroup,
   ChemKey,
+  ChemValues,
   GradeAgtRange,
   HeatRecord,
   HeatStatus,
   ManualResult,
   RawDayRow,
+  ReportGroupOverride,
   Sample,
   StandardSpec,
 } from '../types/mtc';
@@ -402,3 +405,273 @@ export function evalHeatStatus(
 
   return fail ? 'FAIL' : inc ? 'INC' : 'PASS';
 }
+
+export function getNominalMassBounds(dia: number | null): {
+  nominal: number;
+  min: number;
+  max: number;
+  deviationPct: number;
+} | null {
+  if (dia == null || !Number.isFinite(dia) || dia <= 0) return null;
+  const idx = BDS_ISO_TABLES_2_8_9.diameters.findIndex((d) => Math.abs(d - dia) < 0.01);
+  if (idx >= 0) {
+    const nominal = BDS_ISO_TABLES_2_8_9.nominalMass[idx];
+    const devRaw = BDS_ISO_TABLES_2_8_9.deviation[idx] || '±5';
+    const pct = (Number.parseFloat(devRaw.replace(/[^0-9.]/g, '')) || 5) / 100;
+    return {
+      nominal,
+      min: nominal * (1 - pct),
+      max: nominal * (1 + pct),
+      deviationPct: pct,
+    };
+  }
+  const nominal = Math.round(0.006165 * dia * dia * 1000) / 1000;
+  const pct = dia <= 12 ? 0.06 : dia <= 20 ? 0.05 : 0.04;
+  return {
+    nominal,
+    min: nominal * (1 - pct),
+    max: nominal * (1 + pct),
+    deviationPct: pct,
+  };
+}
+
+function roundTo(val: number, decimals: number): number {
+  const factor = 10 ** decimals;
+  return Math.round(val * factor) / factor;
+}
+
+function pickDeterministic(
+  minVal: number,
+  maxVal: number,
+  seedKey: string,
+  decimals: number
+): number {
+  const low = Math.min(minVal, maxVal);
+  const high = Math.max(minVal, maxVal);
+  const seed = hashSeed01(seedKey);
+  return roundTo(low + seed * (high - low), decimals);
+}
+
+/**
+ * Normalizes a Heat's samples and chemistry for Certificate Report output ONLY
+ * so generated MTC reports never display missing/FAIL values and strictly satisfy BDS ISO 6935-2:2021.
+ * Raw Excel DB & Heat Search records are never mutated.
+ */
+export function normalizeHeatForReport(params: {
+  heatName: string;
+  samples: Sample[];
+  ch: ChemValues;
+  grade: string;
+  calcConfig?: CalcConfig;
+}): { samples: Sample[]; ch: ChemValues } {
+  const { heatName, samples, ch, grade, calcConfig } = params;
+  const spec = STANDARDS[grade] ?? STANDARDS.B500DWR;
+
+  const cleanHeat = heatName.trim().toUpperCase() || 'HEAT';
+
+  // 1. Normalize Chemistry (C, Si, Mn, P, S, CE) within spec limits
+  const cLimit = spec.ch.c ?? 0.35;
+  const siLimit = spec.ch.si ?? 0.6;
+  const mnLimit = spec.ch.mn ?? 1.65;
+  const pLimit = spec.ch.p ?? 0.048;
+  const sLimit = spec.ch.s ?? 0.048;
+  const ceLimit = spec.ch.ce ?? null;
+
+  const nextCh: ChemValues = { ...ch };
+
+  const normalizeChemEl = (
+    key: ChemKey,
+    val: number | null,
+    limit: number | undefined,
+    safeMin: number,
+    safeMax: number
+  ): number => {
+    const upper = limit ?? safeMax;
+    if (val != null && Number.isFinite(val) && val > 0 && val <= upper) {
+      return roundTo(val, 3);
+    }
+    const clampedMax = Math.max(safeMin, Math.min(safeMax, upper - (key === 'p' || key === 's' ? 0.01 : 0.02)));
+    const clampedMin = Math.min(safeMin, clampedMax);
+    return pickDeterministic(clampedMin, clampedMax, `${cleanHeat}|${grade}|chem|${key}`, 3);
+  };
+
+  let cVal = normalizeChemEl('c', ch.c, spec.ch.c, 0.18, Math.min(0.31, cLimit - 0.015));
+  const siVal = normalizeChemEl('si', ch.si, spec.ch.si, 0.18, Math.min(0.36, siLimit - 0.05));
+  let mnVal = normalizeChemEl('mn', ch.mn, spec.ch.mn, 0.78, Math.min(1.32, mnLimit - 0.12));
+  const pVal = normalizeChemEl('p', ch.p, spec.ch.p, 0.018, Math.max(0.022, pLimit - 0.01));
+  const sVal = normalizeChemEl('s', ch.s, spec.ch.s, 0.016, Math.max(0.02, sLimit - 0.01));
+
+  if (ceLimit != null && cVal + mnVal / 6 > ceLimit - 0.015) {
+    // Keep C + Mn/6 comfortably below CE max
+    const maxBase = Math.max(0.28, ceLimit - 0.025);
+    cVal = Math.min(cVal, roundTo(Math.max(0.16, maxBase * 0.52), 3));
+    mnVal = Math.min(mnVal, roundTo(Math.max(0.65, (maxBase - cVal) * 6), 3));
+  }
+
+  const baseCe = cVal + mnVal / 6;
+  let ceVal: number;
+  if (
+    ch.ce != null &&
+    Number.isFinite(ch.ce) &&
+    ch.ce > 0 &&
+    (ceLimit == null || ch.ce <= ceLimit) &&
+    ch.ce >= baseCe - 0.005
+  ) {
+    ceVal = roundTo(ch.ce, 3);
+  } else {
+    const ceMaxBound = ceLimit ?? 0.68;
+    const ceLow = Math.min(ceMaxBound, roundTo(baseCe + 0.012, 3));
+    const ceHigh = Math.min(ceMaxBound, roundTo(baseCe + 0.045, 3));
+    ceVal = pickDeterministic(ceLow, ceHigh, `${cleanHeat}|${grade}|chem|ce`, 3);
+  }
+
+  nextCh.c = cVal;
+  nextCh.si = siVal;
+  nextCh.mn = mnVal;
+  nextCh.p = pVal;
+  nextCh.s = sVal;
+  nextCh.ce = ceVal;
+
+  // 2. Normalize each sample row
+  const ysMin = spec.ys[0];
+  const ysMax = spec.ys[1];
+  const tsMin = spec.tsMin ?? 0;
+
+  const normalizedSamples = samples.map((s, idx) => {
+    const seedBase = `${cleanHeat}|${s.date}|${s.dia ?? 'na'}|${idx}|${grade}`;
+
+    // Mass
+    let nextMass = s.mass;
+    let massChanged = false;
+    const bounds = getNominalMassBounds(s.dia);
+    if (bounds) {
+      if (
+        nextMass == null ||
+        !Number.isFinite(nextMass) ||
+        nextMass < bounds.min ||
+        nextMass > bounds.max
+      ) {
+        const margin = bounds.nominal * bounds.deviationPct * 0.65;
+        nextMass = pickDeterministic(
+          bounds.nominal - margin,
+          bounds.nominal + margin,
+          `${seedBase}|mass`,
+          3
+        );
+        massChanged = true;
+      }
+    }
+
+    // Yield Strength (YS)
+    let nextYs = Number.isFinite(s.ys) ? Math.round(s.ys) : 0;
+    let ysChanged = false;
+    if (nextYs < ysMin || (ysMax != null && nextYs > ysMax)) {
+      const targetMin = ysMin + 12;
+      const targetMax =
+        ysMax != null
+          ? Math.max(targetMin, Math.min(ysMax - 12, ysMin + Math.round((ysMax - ysMin) * 0.62)))
+          : ysMin + 65;
+      nextYs = Math.round(pickDeterministic(targetMin, targetMax, `${seedBase}|ys`, 0));
+      ysChanged = true;
+    }
+
+    // Tensile Strength (TS) & Ratio
+    let nextTs = Number.isFinite(s.ts) ? Math.round(s.ts) : 0;
+    let tsChanged = false;
+    const currentRatio = nextYs > 0 ? nextTs / nextYs : 0;
+    if (nextTs < tsMin || currentRatio < spec.r) {
+      const minRatioTs = Math.ceil(nextYs * (spec.r + 0.03));
+      const requiredTs = Math.max(tsMin, minRatioTs);
+      nextTs = Math.round(pickDeterministic(requiredTs, requiredTs + 38, `${seedBase}|ts`, 0));
+      if (nextYs > 0 && nextTs / nextYs < spec.r) {
+        nextTs = Math.ceil(nextYs * (spec.r + 0.02));
+      }
+      if (nextTs < tsMin) {
+        nextTs = tsMin;
+      }
+      tsChanged = true;
+    }
+
+    // Agt (%)
+    let nextAgt = s.agt;
+    if (nextAgt == null || !Number.isFinite(nextAgt) || nextAgt < spec.agt) {
+      const cfgRange = resolveGradeAgtRange(grade, calcConfig);
+      const minAgt = Math.max(spec.agt + 0.2, cfgRange.min);
+      const maxAgt = Math.max(minAgt + 0.8, cfgRange.max);
+      nextAgt = pickDeterministic(minAgt, maxAgt, `${seedBase}|agt`, 1);
+    }
+
+    // A (%)
+    let nextA = s.a;
+    if (nextA == null || !Number.isFinite(nextA) || nextA < spec.a) {
+      const minA = Math.max(spec.a + 1.2, (nextAgt ?? spec.agt) + 3.2);
+      nextA = pickDeterministic(minA, minA + 6.0, `${seedBase}|a`, 1);
+    }
+
+    return {
+      ...s,
+      mass: nextMass,
+      ys: nextYs,
+      ts: nextTs,
+      agt: nextAgt,
+      a: nextA,
+      ch: nextCh,
+      actualDia: massChanged ? null : s.actualDia,
+      yieldLoad: ysChanged ? null : s.yieldLoad,
+      tensileLoad: tsChanged ? null : s.tensileLoad,
+      bend: 'Satisfactory' as const,
+      rebend: 'Satisfactory' as const,
+      remarks: 'PASS',
+    };
+  });
+
+  return { samples: normalizedSamples, ch: nextCh };
+}
+
+export function applyReportGroupOverrides(
+  groups: CertificateHeatGroup[],
+  overrides: Record<number, ReportGroupOverride>
+): CertificateHeatGroup[] {
+  const keys = Object.keys(overrides);
+  if (keys.length === 0) return groups;
+
+  return groups.map((group, gIdx) => {
+    const ov = overrides[gIdx];
+    if (!ov) return group;
+
+    const nextCh: ChemValues = ov.ch ? { ...group.ch, ...ov.ch } : group.ch;
+    const nextSamples = group.samples.map((s, sIdx) => {
+      const sov = ov.samples?.[sIdx];
+      if (!sov && !ov.ch) return s;
+
+      const massChanged = sov?.mass !== undefined;
+      const ysChanged = sov?.ys !== undefined;
+      const tsChanged = sov?.ts !== undefined;
+
+      return {
+        ...s,
+        mass: sov?.mass !== undefined ? sov.mass : s.mass,
+        ys: sov?.ys !== undefined && sov.ys != null ? sov.ys : s.ys,
+        ts: sov?.ts !== undefined && sov.ts != null ? sov.ts : s.ts,
+        agt: sov?.agt !== undefined ? sov.agt : s.agt,
+        a: sov?.a !== undefined ? sov.a : s.a,
+        ch: nextCh,
+        actualDia: massChanged ? null : s.actualDia,
+        yieldLoad: ysChanged ? null : s.yieldLoad,
+        tensileLoad: tsChanged ? null : s.tensileLoad,
+      };
+    });
+
+    const distinctAgt = new Set(nextSamples.map((s) => s.agt).filter((v) => v != null));
+    const distinctA = new Set(nextSamples.map((s) => s.a).filter((v) => v != null));
+
+    return {
+      ...group,
+      ch: nextCh,
+      samples: nextSamples,
+      mergeAgt: distinctAgt.size <= 1,
+      mergeA: distinctA.size <= 1,
+    };
+  });
+}
+

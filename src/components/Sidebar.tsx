@@ -1,4 +1,5 @@
 import {
+  Archive,
   BookOpen,
   Factory,
   FileCheck2,
@@ -32,6 +33,7 @@ interface SidebarProps {
   onNavigate: (page: NavPage) => void;
   appBranding: AppBranding;
   selectedCount: number;
+  savedReportsCount?: number;
   heatCount: number;
   dayCount: number;
   latestDate: string | null;
@@ -60,6 +62,7 @@ export function Sidebar({
   onNavigate,
   appBranding,
   selectedCount,
+  savedReportsCount = 0,
   heatCount,
   dayCount,
   latestDate,
@@ -94,6 +97,12 @@ export function Sidebar({
       label: t(lang, 'navReport'),
       icon: FileCheck2,
       count: selectedCount > 0 ? selectedCount : undefined,
+    },
+    {
+      id: 'reports',
+      label: t(lang, 'navReports'),
+      icon: Archive,
+      count: savedReportsCount > 0 ? savedReportsCount : undefined,
     },
     { id: 'data', label: t(lang, 'navData'), icon: FileSpreadsheet },
     {

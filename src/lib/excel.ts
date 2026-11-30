@@ -11,10 +11,12 @@ import {
   formatDateDisplay,
   formatValue,
   getEffectiveSamples,
+  normalizeHeatForReport,
   toNumber,
 } from '../data/standards';
 import type {
   CalcConfig,
+  CertificateHeatGroup,
   CertificateMeta,
   HeatRecord,
   HeatStatus,
@@ -27,6 +29,8 @@ import type {
   Signatory,
   UploadPlan,
 } from '../types/mtc';
+
+export type { CertificateHeatGroup };
 
 const pad2 = (n: number): string => String(n).padStart(2, '0');
 
@@ -152,19 +156,6 @@ export function parseMtcWorkbook(
     badRows,
     missingDateRows,
   };
-}
-
-export interface CertificateHeatGroup {
-  heat: string;
-  date: string;
-  samples: Sample[];
-  ch: HeatRecord['ch'];
-  bend: string;
-  rebend: string;
-  status: HeatStatus;
-  actualStatus?: HeatStatus;
-  mergeAgt: boolean;
-  mergeA: boolean;
 }
 
 export interface CertificatePageChunk {
@@ -300,20 +291,27 @@ export function buildCertificateHeatGroups(params: {
     const finalEntries = filteredEntries.length > 0 ? filteredEntries : entries;
 
     for (const [diaVal, rawDiaSamples] of finalEntries) {
-      const bestSamples = selectBestSamplesForGroup(rawDiaSamples, grade);
+      const bestRawSamples = selectBestSamplesForGroup(rawDiaSamples, grade);
+      const normalized = normalizeHeatForReport({
+        heatName: h.heat,
+        samples: bestRawSamples,
+        ch: h.ch,
+        grade,
+        calcConfig,
+      });
       if (diaVal != null) diaSet.add(diaVal);
-      for (const s of bestSamples) {
+      for (const s of normalized.samples) {
         if (s.dia != null) diaSet.add(s.dia);
       }
 
-      const distinctAgt = new Set(bestSamples.map((s) => s.agt).filter((v) => v != null));
-      const distinctA = new Set(bestSamples.map((s) => s.a).filter((v) => v != null));
+      const distinctAgt = new Set(normalized.samples.map((s) => s.agt).filter((v) => v != null));
+      const distinctA = new Set(normalized.samples.map((s) => s.a).filter((v) => v != null));
 
       groups.push({
         heat: h.heat,
-        date: bestSamples[0]?.date || h.date,
-        samples: bestSamples,
-        ch: h.ch,
+        date: normalized.samples[0]?.date || h.date,
+        samples: normalized.samples,
+        ch: normalized.ch,
         bend: 'Satisfactory',
         rebend: 'Satisfactory',
         status: 'PASS',
@@ -392,23 +390,33 @@ export function buildCertificateHeatGroups(params: {
       return s;
     });
 
-    const bestSamples = selectBestSamplesForGroup(resolvedSamples, grade);
+    const bestRawSamples = selectBestSamplesForGroup(resolvedSamples, grade);
     const tempHeat: HeatRecord = {
       heat: heatName,
-      date: bestSamples[0].date,
-      samples: bestSamples,
+      date: bestRawSamples[0].date,
+      samples: bestRawSamples,
       ch: firstChem,
     };
     const actualStatus = evalHeatStatus(tempHeat, grade, new Map(), calcConfig);
+    const normalized = normalizeHeatForReport({
+      heatName,
+      samples: bestRawSamples,
+      ch: firstChem,
+      grade,
+      calcConfig,
+    });
+    for (const s of normalized.samples) {
+      if (s.dia != null) diaSet.add(s.dia);
+    }
 
-    const distinctAgt = new Set(bestSamples.map((s) => s.agt).filter((v) => v != null));
-    const distinctA = new Set(bestSamples.map((s) => s.a).filter((v) => v != null));
+    const distinctAgt = new Set(normalized.samples.map((s) => s.agt).filter((v) => v != null));
+    const distinctA = new Set(normalized.samples.map((s) => s.a).filter((v) => v != null));
 
     groups.push({
       heat: heatName,
       date: rows[0].date,
-      samples: bestSamples,
-      ch: firstChem,
+      samples: normalized.samples,
+      ch: normalized.ch,
       bend: 'Satisfactory',
       rebend: 'Satisfactory',
       status: 'PASS',

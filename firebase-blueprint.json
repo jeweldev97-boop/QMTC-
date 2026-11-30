@@ -177,6 +177,10 @@
           },
           "required": ["enabled", "pinHash"]
         },
+        "reportRetentionDays": {
+          "type": "integer",
+          "description": "Auto-delete age in days for generated Saved Reports (0 = Off, 60 = 2 months, 90 = 3 months). Never deletes Excel Common File."
+        },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["calcConfig", "aiVisionEnabled", "plantsConfig", "adminLock", "updatedAt"]
@@ -227,6 +231,102 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["letterhead", "signatories", "rightSignatory", "retentionCutoff", "updatedAt"]
+    },
+    "PlantDayDoc": {
+      "title": "PlantDayDoc",
+      "description": "One production/testing date of Excel Common File heat rows for a plant, synced across all devices.",
+      "type": "object",
+      "properties": {
+        "d": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "n": { "type": "integer" },
+        "rows": { "type": "array", "description": "Compact row maps (max 1500 per day)." },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["d", "n", "rows", "updatedBy", "updatedAt"]
+    },
+    "PlantResultDoc": {
+      "title": "PlantResultDoc",
+      "description": "Manual Bend / Re-Bend / Elongation lab test record for a heat, synced across all devices.",
+      "type": "object",
+      "properties": {
+        "heat": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "bend": { "type": "string", "maxLength": 30 },
+        "rebend": { "type": "string", "maxLength": 30 },
+        "el": { "type": "array", "description": "Elongation measurement pairs as maps {agt, a} (max 50)." },
+        "by": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "at": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["heat", "bend", "rebend", "el", "by", "at", "updatedAt"]
+    },
+    "PlantRefCountersDoc": {
+      "title": "PlantRefCountersDoc",
+      "description": "Auto-incrementing MTC Ref No. serial counters per fiscal period.",
+      "type": "object",
+      "properties": {
+        "counters": { "type": "object", "description": "Map of fiscal period to next integer sequence." },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["counters", "updatedBy", "updatedAt"]
+    },
+    "SavedReportDoc": {
+      "title": "SavedReportDoc",
+      "description": "Archived generated MTC certificate snapshot (without heavy base64 images) for cross-device search, print, PDF download/share, and configurable 60/90-day auto-retention.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "plant": { "type": "string", "enum": ["plant1", "plant2"] },
+        "refNo": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "party": { "type": "string", "maxLength": 200 },
+        "dno": { "type": "string", "maxLength": 120 },
+        "tno": { "type": "string", "maxLength": 120 },
+        "ddate": { "type": "string", "maxLength": 20 },
+        "grade": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "diametersText": { "type": "string", "maxLength": 120 },
+        "heatNumbers": { "type": "array", "description": "Up to 100 heat number strings included in report." },
+        "searchText": { "type": "string", "maxLength": 1500 },
+        "meta": { "type": "object" },
+        "groups": { "type": "array", "description": "Normalized and manually-edited heat groups snapshot (max 100)." },
+        "letterhead": { "type": "object" },
+        "leftSignatory": { "type": "object" },
+        "rightSignatory": { "type": "object" },
+        "calcConfig": { "type": "object" },
+        "compactMode": { "type": "boolean" },
+        "rowsPerPage": { "type": "integer" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "createdAtMs": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "plant",
+        "refNo",
+        "party",
+        "dno",
+        "tno",
+        "ddate",
+        "grade",
+        "diametersText",
+        "heatNumbers",
+        "searchText",
+        "meta",
+        "groups",
+        "letterhead",
+        "leftSignatory",
+        "rightSignatory",
+        "calcConfig",
+        "compactMode",
+        "rowsPerPage",
+        "createdBy",
+        "createdAtMs",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -252,13 +352,37 @@
       "schema": {
         "$ref": "#/entities/SharedWorkspaceSettings"
       },
-      "description": "Authorized-user workspace settings (formulas, Agt policy, AI Vision, plants, admin lock)."
+      "description": "Authorized-user workspace settings (formulas, Agt policy, AI Vision, plants, admin lock, report retention)."
     },
     "/appSettings/{plantId}": {
       "schema": {
         "$ref": "#/entities/PlantSettings"
       },
       "description": "Plant-scoped letterhead, signatories, and retention settings for plant1 and plant2."
+    },
+    "/plants/{plantId}/days/{dateId}": {
+      "schema": {
+        "$ref": "#/entities/PlantDayDoc"
+      },
+      "description": "Plant-scoped Excel Common File heat data grouped by date, synced across PC and Mobile."
+    },
+    "/plants/{plantId}/results/{resultId}": {
+      "schema": {
+        "$ref": "#/entities/PlantResultDoc"
+      },
+      "description": "Plant-scoped manual Bend/Re-Bend/Elongation lab results synced across devices."
+    },
+    "/plants/{plantId}/meta/{metaId}": {
+      "schema": {
+        "$ref": "#/entities/PlantRefCountersDoc"
+      },
+      "description": "Plant-scoped operational metadata such as MTC Ref No. serial counters."
+    },
+    "/plants/{plantId}/reports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/SavedReportDoc"
+      },
+      "description": "Plant-scoped generated MTC certificates archive for search, reprint, PDF share, and 60/90-day auto-retention."
     }
   }
 }

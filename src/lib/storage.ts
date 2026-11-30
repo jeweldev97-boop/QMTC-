@@ -18,17 +18,21 @@ import type {
   RefCountersMap,
   RetentionMeta,
   RightSignatory,
+  SavedReportRecord,
   Signatory,
 } from '../types/mtc';
 
 const DB_NAME = 'mtc_lab_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+
+export const DEFAULT_REPORT_RETENTION_DAYS = 90;
 
 const STORES = {
   DAYS: 'days',
   RESULTS: 'results',
   AUDIT: 'audit',
   META: 'meta',
+  REPORTS: 'reports',
 } as const;
 
 export const DEFAULT_LETTERHEAD: Letterhead = {
@@ -207,6 +211,13 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.META)) {
         db.createObjectStore(STORES.META, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.REPORTS)) {
+        const reportsStore = db.createObjectStore(STORES.REPORTS, {
+          keyPath: 'storageKey',
+        });
+        reportsStore.createIndex('plant', 'plant', { unique: false });
+        reportsStore.createIndex('createdAtMs', 'createdAtMs', { unique: false });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -634,6 +645,148 @@ export async function saveAdminLock(lock: AdminLockConfig): Promise<void> {
   db.close();
 }
 
+export function sanitizeReportRetentionDays(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return DEFAULT_REPORT_RETENTION_DAYS;
+  }
+  return Math.max(0, Math.min(365, Math.round(raw)));
+}
+
+export async function loadReportRetentionDays(): Promise<number> {
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.META, 'readonly');
+  const doc = await reqPromise<{ id: string; value: unknown } | undefined>(
+    tx.objectStore(STORES.META).get('reportRetentionDays')
+  );
+  db.close();
+  return sanitizeReportRetentionDays(doc?.value);
+}
+
+export async function saveReportRetentionDays(days: number): Promise<void> {
+  const clean = sanitizeReportRetentionDays(days);
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.META, 'readwrite');
+  tx.objectStore(STORES.META).put({ id: 'reportRetentionDays', value: clean });
+  await txDone(tx);
+  db.close();
+}
+
+export async function loadCloudDaysSyncMs(plant: PlantId = 'plant1'): Promise<number> {
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.META, 'readonly');
+  const doc = await reqPromise<{ id: string; value: unknown } | undefined>(
+    tx.objectStore(STORES.META).get(scopedKey(plant, 'cloudDaysSyncMs'))
+  );
+  db.close();
+  return typeof doc?.value === 'number' && Number.isFinite(doc.value) && doc.value > 0
+    ? doc.value
+    : 0;
+}
+
+export async function saveCloudDaysSyncMs(
+  ms: number,
+  plant: PlantId = 'plant1'
+): Promise<void> {
+  const clean = Number.isFinite(ms) && ms > 0 ? Math.round(ms) : 0;
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.META, 'readwrite');
+  tx.objectStore(STORES.META).put({ id: scopedKey(plant, 'cloudDaysSyncMs'), value: clean });
+  await txDone(tx);
+  db.close();
+}
+
+type StoredReportEntry = SavedReportRecord & { storageKey: string };
+
+export async function loadAllSavedReports(
+  plant: PlantId = 'plant1'
+): Promise<SavedReportRecord[]> {
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.REPORTS, 'readonly');
+  const all = await reqPromise<StoredReportEntry[]>(
+    tx.objectStore(STORES.REPORTS).getAll()
+  );
+  db.close();
+  return all
+    .filter((item) => item && item.id && item.plant === plant)
+    .map(({ storageKey: _ignored, ...rest }) => rest)
+    .sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+
+export async function saveSavedReportLocal(report: SavedReportRecord): Promise<void> {
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.REPORTS, 'readwrite');
+  tx.objectStore(STORES.REPORTS).put({
+    ...report,
+    storageKey: scopedKey(report.plant, report.id),
+  });
+  await txDone(tx);
+  db.close();
+}
+
+export async function saveSavedReportsBatch(
+  reports: SavedReportRecord[],
+  plant: PlantId = 'plant1',
+  replacePlantCache = false
+): Promise<void> {
+  if (!replacePlantCache && reports.length === 0) return;
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.REPORTS, 'readwrite');
+  const store = tx.objectStore(STORES.REPORTS);
+  if (replacePlantCache) {
+    const existing = await reqPromise<StoredReportEntry[]>(store.getAll());
+    for (const item of existing) {
+      if (item?.plant === plant && item.storageKey) {
+        store.delete(item.storageKey);
+      }
+    }
+  }
+  for (const r of reports) {
+    store.put({
+      ...r,
+      plant,
+      storageKey: scopedKey(plant, r.id),
+    });
+  }
+  await txDone(tx);
+  db.close();
+}
+
+export async function deleteSavedReportsBatch(
+  ids: string[],
+  plant: PlantId = 'plant1'
+): Promise<void> {
+  if (ids.length === 0) return;
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.REPORTS, 'readwrite');
+  const store = tx.objectStore(STORES.REPORTS);
+  for (const id of ids) {
+    store.delete(scopedKey(plant, id));
+  }
+  await txDone(tx);
+  db.close();
+}
+
+export async function purgeExpiredSavedReportsLocal(
+  cutoffMs: number,
+  plant: PlantId = 'plant1'
+): Promise<string[]> {
+  if (!Number.isFinite(cutoffMs) || cutoffMs <= 0) return [];
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.REPORTS, 'readwrite');
+  const store = tx.objectStore(STORES.REPORTS);
+  const all = await reqPromise<StoredReportEntry[]>(store.getAll());
+  const deletedIds: string[] = [];
+  for (const item of all) {
+    if (item && item.plant === plant && item.createdAtMs < cutoffMs) {
+      store.delete(item.storageKey);
+      deletedIds.push(item.id);
+    }
+  }
+  await txDone(tx);
+  db.close();
+  return deletedIds;
+}
+
 function normalizePartyKey(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, ' ');
 }
@@ -883,6 +1036,7 @@ export async function exportFullBackup(): Promise<FullBackupPayload> {
     manualRows: (metaMap.get('manualRows') as ManualTestRow[] | undefined) ?? [],
     refCounters: (metaMap.get('refCounters') as RefCountersMap | undefined) ?? {},
     retention: (metaMap.get('retention') as RetentionMeta | undefined) ?? null,
+    reportRetentionDays: sanitizeReportRetentionDays(metaMap.get('reportRetentionDays')),
     aiVisionEnabled:
       typeof metaMap.get('aiVisionEnabled') === 'boolean'
         ? (metaMap.get('aiVisionEnabled') as boolean)
@@ -1008,6 +1162,12 @@ export async function importFullBackup(raw: unknown): Promise<{
     metaStore.put({ id: 'retention', value: data.retention });
   } else if (data.retention === null) {
     metaStore.delete('retention');
+  }
+  if (typeof data.reportRetentionDays === 'number') {
+    metaStore.put({
+      id: 'reportRetentionDays',
+      value: sanitizeReportRetentionDays(data.reportRetentionDays),
+    });
   }
   if (typeof data.aiVisionEnabled === 'boolean') {
     metaStore.put({ id: 'aiVisionEnabled', value: data.aiVisionEnabled });

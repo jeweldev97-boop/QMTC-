@@ -40,3 +40,21 @@
 6. Active operator updating `/appSettings/plant1` to tamper with signatories or letterhead.
 7. Admin writing an arbitrary/oversized document `/appSettings/unknownDoc`.
 8. Admin spoofing `updatedAt` timestamp or injecting unknown shadow fields into `/appSettings/branding`.
+
+## 5. Plant Data & Saved Reports Invariants (`/plants/{plantId}/*`)
+1. **Plant Scope Isolation**: Only `plant1` and `plant2` are valid `plantId` values; arbitrary plant document paths are denied.
+2. **Active Team Access**: Only verified, active allowlisted users (`isActiveAuthorizedUser()`) may read, upload, or update `/plants/{plantId}/days/*`, `/plants/{plantId}/results/*`, `/plants/{plantId}/meta/refCounters`, and `/plants/{plantId}/reports/*`.
+3. **Destructive Purge Admin-Only**: Only verified active Admins (`isAdmin()`) may delete `/plants/{plantId}/days/*`, `/plants/{plantId}/results/*`, or `/plants/{plantId}/reports/*`; operators cannot purge Excel days or delete archived MTC reports.
+4. **Path & Payload Hardening**:
+   - `dateId` strictly matches `^[0-9]{4}-[0-9]{2}-[0-9]{2}$` and equals `data.d`; `rows.size() <= 1500` and equals `data.n`.
+   - `resultId` and `reportId` strictly match `^[a-zA-Z0-9_\-]+$` within bounded lengths.
+   - Saved Reports enforce immutable `id`, `plant`, and `createdAt == request.time`, server-verified `updatedAt == request.time`, and bounded `groups.size() <= 100` and `heatNumbers.size() <= 100`.
+
+## 6. Plant Data & Saved Reports Attack Vectors (Expected: PERMISSION_DENIED)
+1. Unauthenticated or non-allowlisted user reading `/plants/plant1/days/2026-11-29` or listing `/plants/plant1/reports`.
+2. Disabled (`active: false`) operator uploading Excel rows to `/plants/plant1/days/2026-11-29`.
+3. Active operator attempting to delete `/plants/plant1/days/2026-11-29` or `/plants/plant1/reports/rep_1`.
+4. Active operator writing to `/plants/plant3/days/2026-11-29` or using malformed `dateId` (`../evil`).
+5. Active user writing a Saved Report with mismatched `plant` field, mutated `createdAt`, or shadow field.
+6. Active user writing an unbounded array (> 1500 day rows or > 100 report groups) to exhaust storage.
+

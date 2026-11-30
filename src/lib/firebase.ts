@@ -14,7 +14,9 @@ import {
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
   getFirestore,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -22,6 +24,8 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
+  where,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -33,19 +37,27 @@ import {
   DEFAULT_HERO_BG,
   DEFAULT_LETTERHEAD,
   DEFAULT_PLANTS_CONFIG,
+  DEFAULT_REPORT_RETENTION_DAYS,
   DEFAULT_RIGHT_SIGNATORY,
   DEFAULT_SIGNATORIES,
   LEGACY_DEFAULT_HERO_BG,
+  resultKey,
+  sanitizeReportRetentionDays,
 } from './storage';
 import type {
   AdminLockConfig,
   AppBranding,
+  BendResult,
   CalcConfig,
   GradeAgtRange,
   Letterhead,
+  ManualResult,
   PlantId,
   PlantsConfig,
+  RawDayRow,
+  RefCountersMap,
   RightSignatory,
+  SavedReportRecord,
   Signatory,
 } from '../types/mtc';
 
@@ -474,6 +486,7 @@ export interface SharedWorkspaceSettingsPayload {
   aiVisionEnabled: boolean;
   plantsConfig: PlantsConfig;
   adminLock: AdminLockConfig;
+  reportRetentionDays?: number;
 }
 
 export interface PlantSettingsPayload {
@@ -609,6 +622,9 @@ export function sanitizeSharedSettingsForCloud(
       enabled: Boolean(raw.adminLock?.enabled && pinHash),
       pinHash,
     },
+    reportRetentionDays: sanitizeReportRetentionDays(
+      raw.reportRetentionDays ?? DEFAULT_REPORT_RETENTION_DAYS
+    ),
   };
 }
 
@@ -790,5 +806,720 @@ export async function saveCloudPlantSettings(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/* ============================================================================
+ * Plant Operational Cloud Sync (Excel Days, Lab Results, Ref Counters, Saved Reports)
+ * ========================================================================== */
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : stripUndefinedDeep(item))) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+interface CloudDayRowMap {
+  h: string;
+  dia: number | null;
+  m: number | null;
+  ys: number;
+  ts: number;
+  agt: number | null;
+  a: number | null;
+  c: number | null;
+  si: number | null;
+  mn: number | null;
+  p: number | null;
+  s: number | null;
+  ce: number | null;
+}
+
+const optNum = (v: unknown): number | null =>
+  typeof v === 'number' && Number.isFinite(v) ? v : null;
+
+function rawRowToCloudMap(row: RawDayRow): CloudDayRowMap {
+  return {
+    h: String(row[0] ?? '').trim().slice(0, 120) || 'UNKNOWN',
+    dia: optNum(row[1]),
+    m: optNum(row[2]),
+    ys: typeof row[3] === 'number' && Number.isFinite(row[3]) ? row[3] : 0,
+    ts: typeof row[4] === 'number' && Number.isFinite(row[4]) ? row[4] : 0,
+    agt: optNum(row[5]),
+    a: optNum(row[6]),
+    c: optNum(row[7]),
+    si: optNum(row[8]),
+    mn: optNum(row[9]),
+    p: optNum(row[10]),
+    s: optNum(row[11]),
+    ce: optNum(row[12]),
+  };
+}
+
+function cloudMapToRawRow(item: Record<string, unknown>): RawDayRow {
+  return [
+    typeof item.h === 'string' ? item.h : '',
+    optNum(item.dia),
+    optNum(item.m),
+    typeof item.ys === 'number' && Number.isFinite(item.ys) ? item.ys : 0,
+    typeof item.ts === 'number' && Number.isFinite(item.ts) ? item.ts : 0,
+    optNum(item.agt),
+    optNum(item.a),
+    optNum(item.c),
+    optNum(item.si),
+    optNum(item.mn),
+    optNum(item.p),
+    optNum(item.s),
+    optNum(item.ce),
+  ];
+}
+
+function parsePlantDaySnapshotDoc(
+  data: Record<string, unknown>,
+  fallbackId: string
+): { d: string; rows: RawDayRow[]; updatedAtMs: number } | null {
+  const dateStr = typeof data.d === 'string' ? data.d : fallbackId;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+  const rawRows = Array.isArray(data.rows) ? data.rows : [];
+  const rows: RawDayRow[] = rawRows
+    .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+    .map(cloudMapToRawRow);
+  const updatedAtMs =
+    data.updatedAt instanceof Timestamp ? data.updatedAt.toMillis() : 0;
+  return { d: dateStr, rows, updatedAtMs };
+}
+
+export async function uploadPlantDaysToCloud(
+  plant: PlantId,
+  entries: Array<{ d: string; rows: RawDayRow[] }>,
+  updatedBy: string
+): Promise<void> {
+  const valid = entries.filter((e) => /^\d{4}-\d{2}-\d{2}$/.test(e.d));
+  if (valid.length === 0) return;
+
+  const cleanBy = clampText(updatedBy || 'qc-user', 160, 'qc-user');
+  const basePath = `plants/${plant}/days`;
+  try {
+    // Batch up to 150 day docs per commit so total payload stays safely under Firestore 10MB batch limit
+    const CHUNK = 150;
+    for (let i = 0; i < valid.length; i += CHUNK) {
+      const slice = valid.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      for (const entry of slice) {
+        const cleanRows = entry.rows.slice(0, 1500).map(rawRowToCloudMap);
+        batch.set(doc(db, 'plants', plant, 'days', entry.d), {
+          d: entry.d,
+          n: cleanRows.length,
+          rows: cleanRows,
+          updatedBy: cleanBy,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, basePath);
+  }
+}
+
+export async function fetchPlantDaysFromCloud(
+  plant: PlantId,
+  sinceMs = 0
+): Promise<{ entries: Array<{ d: string; rows: RawDayRow[] }>; maxUpdatedAtMs: number }> {
+  const path = `plants/${plant}/days`;
+  try {
+    const colRef = collection(db, 'plants', plant, 'days');
+    const q =
+      sinceMs > 0
+        ? query(colRef, where('updatedAt', '>', Timestamp.fromMillis(sinceMs)))
+        : query(colRef);
+    const snap = await getDocs(q);
+    const entries: Array<{ d: string; rows: RawDayRow[] }> = [];
+    let maxUpdatedAtMs = sinceMs;
+    for (const d of snap.docs) {
+      const parsed = parsePlantDaySnapshotDoc(d.data() as Record<string, unknown>, d.id);
+      if (!parsed) continue;
+      entries.push({ d: parsed.d, rows: parsed.rows });
+      if (parsed.updatedAtMs > maxUpdatedAtMs) {
+        maxUpdatedAtMs = parsed.updatedAtMs;
+      }
+    }
+    return { entries, maxUpdatedAtMs };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribePlantDaysRealtime(
+  plant: PlantId,
+  sinceMs: number,
+  onUpsert: (entries: Array<{ d: string; rows: RawDayRow[] }>, maxUpdatedAtMs: number) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = `plants/${plant}/days`;
+  const colRef = collection(db, 'plants', plant, 'days');
+  const q =
+    sinceMs > 0
+      ? query(colRef, where('updatedAt', '>', Timestamp.fromMillis(sinceMs)))
+      : query(colRef);
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const entries: Array<{ d: string; rows: RawDayRow[] }> = [];
+      let maxUpdatedAtMs = sinceMs;
+      for (const d of snapshot.docs) {
+        const parsed = parsePlantDaySnapshotDoc(d.data() as Record<string, unknown>, d.id);
+        if (!parsed) continue;
+        entries.push({ d: parsed.d, rows: parsed.rows });
+        if (parsed.updatedAtMs > maxUpdatedAtMs) {
+          maxUpdatedAtMs = parsed.updatedAtMs;
+        }
+      }
+      if (entries.length > 0 || sinceMs === 0) {
+        onUpsert(entries, maxUpdatedAtMs);
+      }
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function deleteCloudPlantDays(
+  plant: PlantId,
+  dates: string[]
+): Promise<void> {
+  const valid = dates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  if (valid.length === 0) return;
+  const path = `plants/${plant}/days`;
+  try {
+    const CHUNK = 400;
+    for (let i = 0; i < valid.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const d of valid.slice(i, i + CHUNK)) {
+        batch.delete(doc(db, 'plants', plant, 'days', d));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+function sanitizeManualResultForCloud(docData: ManualResult): {
+  heat: string;
+  bend: BendResult | null;
+  rebend: BendResult | null;
+  el: Array<{ agt: number | null; a: number | null }>;
+  by: string;
+  at: number;
+} {
+  const bend: BendResult | null =
+    docData.bend === 'Satisfactory' || docData.bend === 'Unsatisfactory' || docData.bend === ''
+      ? docData.bend
+      : null;
+  const rebend: BendResult | null =
+    docData.rebend === 'Satisfactory' ||
+    docData.rebend === 'Unsatisfactory' ||
+    docData.rebend === ''
+      ? docData.rebend
+      : null;
+  const el = Array.isArray(docData.el)
+    ? docData.el.slice(0, 50).map((pair) => ({
+        agt: optNum(pair?.[0]),
+        a: optNum(pair?.[1]),
+      }))
+    : [];
+  return {
+    heat: clampText(docData.heat, 120, 'UNKNOWN'),
+    bend,
+    rebend,
+    el,
+    by: clampText(docData.by || 'QC Operator', 120, 'QC Operator'),
+    at: typeof docData.at === 'number' && Number.isFinite(docData.at) && docData.at >= 0 ? docData.at : Date.now(),
+  };
+}
+
+function mapCloudResultDoc(data: Record<string, unknown>): ManualResult | null {
+  const heat = typeof data.heat === 'string' ? data.heat.trim() : '';
+  if (!heat) return null;
+  const elRaw = Array.isArray(data.el) ? data.el : [];
+  const el: Array<[number | null, number | null]> = elRaw.map((item) => {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const m = item as Record<string, unknown>;
+      return [optNum(m.agt), optNum(m.a)];
+    }
+    return [null, null];
+  });
+  const bend =
+    data.bend === 'Satisfactory' || data.bend === 'Unsatisfactory' || data.bend === ''
+      ? data.bend
+      : null;
+  const rebend =
+    data.rebend === 'Satisfactory' || data.rebend === 'Unsatisfactory' || data.rebend === ''
+      ? data.rebend
+      : null;
+  return {
+    heat,
+    bend,
+    rebend,
+    el,
+    by: typeof data.by === 'string' ? data.by : '',
+    at: typeof data.at === 'number' && Number.isFinite(data.at) ? data.at : 0,
+  };
+}
+
+export function subscribePlantResults(
+  plant: PlantId,
+  onData: (results: ManualResult[]) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = `plants/${plant}/results`;
+  return onSnapshot(
+    collection(db, 'plants', plant, 'results'),
+    (snapshot) => {
+      const list: ManualResult[] = [];
+      for (const d of snapshot.docs) {
+        const mapped = mapCloudResultDoc(d.data() as Record<string, unknown>);
+        if (mapped) list.push(mapped);
+      }
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function saveCloudPlantResult(
+  plant: PlantId,
+  docData: ManualResult
+): Promise<void> {
+  const docId = resultKey(docData.heat).slice(0, 128);
+  if (!docId || !/^[a-zA-Z0-9_\-]+$/.test(docId)) return;
+  const path = `plants/${plant}/results/${docId}`;
+  try {
+    await setDoc(doc(db, 'plants', plant, 'results', docId), {
+      ...sanitizeManualResultForCloud(docData),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function uploadPlantResultsBatch(
+  plant: PlantId,
+  results: ManualResult[]
+): Promise<void> {
+  const valid = results.filter((r) => {
+    const id = resultKey(r.heat).slice(0, 128);
+    return Boolean(id && /^[a-zA-Z0-9_\-]+$/.test(id));
+  });
+  if (valid.length === 0) return;
+  const basePath = `plants/${plant}/results`;
+  try {
+    const CHUNK = 300;
+    for (let i = 0; i < valid.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const r of valid.slice(i, i + CHUNK)) {
+        const docId = resultKey(r.heat).slice(0, 128);
+        batch.set(doc(db, 'plants', plant, 'results', docId), {
+          ...sanitizeManualResultForCloud(r),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, basePath);
+  }
+}
+
+export async function deleteCloudPlantResults(
+  plant: PlantId,
+  heats: string[]
+): Promise<void> {
+  const ids = heats
+    .map((h) => resultKey(h).slice(0, 128))
+    .filter((id) => Boolean(id && /^[a-zA-Z0-9_\-]+$/.test(id)));
+  if (ids.length === 0) return;
+  const path = `plants/${plant}/results`;
+  try {
+    const CHUNK = 400;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const id of ids.slice(i, i + CHUNK)) {
+        batch.delete(doc(db, 'plants', plant, 'results', id));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+function sanitizeRefCounters(raw: unknown): RefCountersMap {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: RefCountersMap = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, 100)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 1) {
+      out[k.slice(0, 40)] = Math.round(v);
+    }
+  }
+  return out;
+}
+
+export function subscribePlantRefCounters(
+  plant: PlantId,
+  onData: (counters: RefCountersMap | null) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = `plants/${plant}/meta/refCounters`;
+  return onSnapshot(
+    doc(db, 'plants', plant, 'meta', 'refCounters'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const data = snap.data() as Record<string, unknown>;
+      onData(sanitizeRefCounters(data.counters));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function saveCloudPlantRefCounters(
+  plant: PlantId,
+  counters: RefCountersMap,
+  updatedBy: string
+): Promise<void> {
+  const path = `plants/${plant}/meta/refCounters`;
+  try {
+    await setDoc(doc(db, 'plants', plant, 'meta', 'refCounters'), {
+      counters: sanitizeRefCounters(counters),
+      updatedBy: clampText(updatedBy || 'qc-user', 160, 'qc-user'),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function buildReportDocId(refNo: string): string {
+  const trimmed = refNo.trim() || `MTC-${Date.now()}`;
+  let h = 2166136261;
+  for (let i = 0; i < trimmed.length; i++) {
+    h ^= trimmed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const suffix = (h >>> 0).toString(36);
+  const slug = trimmed
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 110);
+  const base = slug || 'report';
+  return `${base}_${suffix}`.slice(0, 128);
+}
+
+function sanitizeSavedReportPayload(report: SavedReportRecord) {
+  const cleanId = buildReportDocId(report.id || report.refNo);
+  const cleanRefNo = clampText(report.refNo || cleanId, 120, cleanId);
+  const cleanParty = clampString(report.party, 200, '').trim();
+  const cleanDno = clampString(report.dno, 120, '').trim();
+  const cleanTno = clampString(report.tno, 120, '').trim();
+  const cleanDdate = clampString(report.ddate, 20, '').trim();
+  const cleanGrade = clampText(report.grade || 'B420DWR', 40, 'B420DWR');
+  const cleanDias = clampString(report.diametersText, 120, '').trim();
+  const cleanHeats = Array.isArray(report.heatNumbers)
+    ? report.heatNumbers.map((h) => String(h).trim()).filter(Boolean).slice(0, 100)
+    : [];
+  const searchRaw = [
+    cleanRefNo,
+    cleanParty,
+    cleanDno,
+    cleanTno,
+    cleanDdate,
+    cleanGrade,
+    cleanDias,
+    ...cleanHeats,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  return {
+    id: cleanId,
+    plant: report.plant,
+    refNo: cleanRefNo,
+    party: cleanParty,
+    dno: cleanDno,
+    tno: cleanTno,
+    ddate: cleanDdate,
+    grade: cleanGrade,
+    diametersText: cleanDias,
+    heatNumbers: cleanHeats,
+    searchText: searchRaw.slice(0, 1500),
+    meta: stripUndefinedDeep({ ...report.meta, ref: cleanRefNo }),
+    groups: stripUndefinedDeep(report.groups.slice(0, 100)),
+    letterhead: stripUndefinedDeep({
+      name: clampString(report.letterhead?.name, 160, DEFAULT_LETTERHEAD.name),
+      addr: clampString(report.letterhead?.addr, 300, DEFAULT_LETTERHEAD.addr),
+      contact: clampString(report.letterhead?.contact, 200, ''),
+      section: clampString(report.letterhead?.section, 160, DEFAULT_LETTERHEAD.section),
+      centerStamp: clampString(report.letterhead?.centerStamp, 400, DEFAULT_LETTERHEAD.centerStamp),
+      manufacturingRoute: clampString(
+        report.letterhead?.manufacturingRoute,
+        200,
+        DEFAULT_LETTERHEAD.manufacturingRoute
+      ),
+      footer: clampString(report.letterhead?.footer, 300, ''),
+    }),
+    leftSignatory: stripUndefinedDeep({
+      id: clampString(report.leftSignatory?.id, 80, 'sig-1'),
+      name: clampString(report.leftSignatory?.name, 120, ''),
+      shortCode: clampString(report.leftSignatory?.shortCode, 16, 'QC'),
+      title: clampString(report.leftSignatory?.title, 120, 'Shift In-Charge, QC'),
+      company: clampString(report.leftSignatory?.company, 160, 'GPH Ispat Ltd.'),
+    }),
+    rightSignatory: stripUndefinedDeep({
+      name: clampString(report.rightSignatory?.name, 120, ''),
+      title: clampString(report.rightSignatory?.title, 120, 'Dy Manager, QC'),
+      company: clampString(report.rightSignatory?.company, 160, 'GPH Ispat Ltd.'),
+    }),
+    calcConfig: stripUndefinedDeep(sanitizeCalcConfigForCloud(report.calcConfig)),
+    compactMode: Boolean(report.compactMode),
+    rowsPerPage: Math.min(50, Math.max(1, Math.round(Number(report.rowsPerPage) || 9))),
+    createdBy: clampText(report.createdBy || 'qc-user', 160, 'qc-user'),
+    createdAtMs:
+      typeof report.createdAtMs === 'number' && Number.isFinite(report.createdAtMs) && report.createdAtMs > 0
+        ? Math.round(report.createdAtMs)
+        : Date.now(),
+    expiresAtMs:
+      typeof report.expiresAtMs === 'number' && Number.isFinite(report.expiresAtMs) && report.expiresAtMs >= 0
+        ? Math.round(report.expiresAtMs)
+        : 0,
+  };
+}
+
+function mapCloudSavedReport(
+  data: Record<string, unknown>,
+  fallbackId: string,
+  plant: PlantId
+): SavedReportRecord | null {
+  const id = typeof data.id === 'string' && data.id ? data.id : fallbackId;
+  const refNo = typeof data.refNo === 'string' ? data.refNo : '';
+  const groups = Array.isArray(data.groups) ? (data.groups as SavedReportRecord['groups']) : [];
+  if (!refNo || groups.length === 0) return null;
+
+  return {
+    id,
+    plant: data.plant === 'plant2' ? 'plant2' : plant,
+    refNo,
+    party: typeof data.party === 'string' ? data.party : '',
+    dno: typeof data.dno === 'string' ? data.dno : '',
+    tno: typeof data.tno === 'string' ? data.tno : '',
+    ddate: typeof data.ddate === 'string' ? data.ddate : '',
+    grade: typeof data.grade === 'string' ? data.grade : 'B420DWR',
+    diametersText: typeof data.diametersText === 'string' ? data.diametersText : '',
+    heatNumbers: Array.isArray(data.heatNumbers)
+      ? data.heatNumbers.map((h) => String(h))
+      : [],
+    searchText: typeof data.searchText === 'string' ? data.searchText : '',
+    meta: (data.meta as SavedReportRecord['meta']) ?? {
+      party: '',
+      addr: '',
+      dno: '',
+      tno: '',
+      ddate: '',
+      ref: refNo,
+      sec: '',
+      preparedById: '',
+    },
+    groups,
+    letterhead:
+      (data.letterhead as SavedReportRecord['letterhead']) ?? {
+        name: DEFAULT_LETTERHEAD.name,
+        addr: DEFAULT_LETTERHEAD.addr,
+        contact: DEFAULT_LETTERHEAD.contact,
+        section: DEFAULT_LETTERHEAD.section,
+        centerStamp: DEFAULT_LETTERHEAD.centerStamp,
+        manufacturingRoute: DEFAULT_LETTERHEAD.manufacturingRoute,
+        footer: DEFAULT_LETTERHEAD.footer,
+      },
+    leftSignatory:
+      (data.leftSignatory as SavedReportRecord['leftSignatory']) ?? {
+        id: 'sig-1',
+        name: '',
+        shortCode: 'QC',
+        title: 'Shift In-Charge, QC',
+        company: 'GPH Ispat Ltd.',
+      },
+    rightSignatory:
+      (data.rightSignatory as SavedReportRecord['rightSignatory']) ?? {
+        name: '',
+        title: 'Dy Manager, QC',
+        company: 'GPH Ispat Ltd.',
+      },
+    calcConfig: sanitizeCalcConfigForCloud(data.calcConfig as Partial<CalcConfig> | undefined),
+    compactMode: Boolean(data.compactMode),
+    rowsPerPage:
+      typeof data.rowsPerPage === 'number' && Number.isFinite(data.rowsPerPage)
+        ? Math.min(50, Math.max(1, Math.round(data.rowsPerPage)))
+        : 9,
+    createdBy: typeof data.createdBy === 'string' ? data.createdBy : '',
+    createdAtMs:
+      typeof data.createdAtMs === 'number' && Number.isFinite(data.createdAtMs)
+        ? data.createdAtMs
+        : Date.now(),
+    expiresAtMs:
+      typeof data.expiresAtMs === 'number' && Number.isFinite(data.expiresAtMs)
+        ? data.expiresAtMs
+        : 0,
+  };
+}
+
+export function subscribeSavedReports(
+  plant: PlantId,
+  onData: (reports: SavedReportRecord[]) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = `plants/${plant}/reports`;
+  const q = query(
+    collection(db, 'plants', plant, 'reports'),
+    orderBy('createdAtMs', 'desc'),
+    limit(250)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: SavedReportRecord[] = [];
+      for (const d of snapshot.docs) {
+        const mapped = mapCloudSavedReport(d.data() as Record<string, unknown>, d.id, plant);
+        if (mapped) list.push(mapped);
+      }
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function fetchAllCloudSavedReports(
+  plant: PlantId
+): Promise<SavedReportRecord[]> {
+  const path = `plants/${plant}/reports`;
+  try {
+    const q = query(collection(db, 'plants', plant, 'reports'), orderBy('createdAtMs', 'desc'));
+    const snap = await getDocs(q);
+    const list: SavedReportRecord[] = [];
+    for (const d of snap.docs) {
+      const mapped = mapCloudSavedReport(d.data() as Record<string, unknown>, d.id, plant);
+      if (mapped) list.push(mapped);
+    }
+    return list;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveCloudSavedReport(
+  plant: PlantId,
+  report: SavedReportRecord
+): Promise<SavedReportRecord> {
+  const payload = sanitizeSavedReportPayload({ ...report, plant });
+  const path = `plants/${plant}/reports/${payload.id}`;
+  try {
+    const ref = doc(db, 'plants', plant, 'reports', payload.id);
+    const existing = await getDoc(ref);
+    if (!existing.exists()) {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const existingData = existing.data() as Record<string, unknown>;
+      await updateDoc(ref, {
+        ...payload,
+        createdAt: existingData.createdAt ?? serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudSavedReport(
+  plant: PlantId,
+  reportId: string
+): Promise<void> {
+  if (!reportId || !/^[a-zA-Z0-9_\-]+$/.test(reportId)) return;
+  const path = `plants/${plant}/reports/${reportId}`;
+  try {
+    await deleteDoc(doc(db, 'plants', plant, 'reports', reportId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function purgeExpiredCloudReports(
+  plant: PlantId,
+  cutoffMs: number
+): Promise<string[]> {
+  if (!Number.isFinite(cutoffMs) || cutoffMs <= 0) return [];
+  const path = `plants/${plant}/reports`;
+  try {
+    const q = query(
+      collection(db, 'plants', plant, 'reports'),
+      where('createdAtMs', '<', cutoffMs)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return [];
+    const deletedIds = snap.docs.map((d) => d.id);
+    const CHUNK = 400;
+    for (let i = 0; i < snap.docs.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const d of snap.docs.slice(i, i + CHUNK)) {
+        batch.delete(d.ref);
+      }
+      await batch.commit();
+    }
+    return deletedIds;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

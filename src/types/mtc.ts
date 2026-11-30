@@ -286,6 +286,7 @@ export interface FullBackupPayload {
   manualRows?: ManualTestRow[];
   refCounters?: RefCountersMap;
   retention?: RetentionMeta | null;
+  reportRetentionDays?: number;
   aiVisionEnabled?: boolean;
   appBranding?: AppBranding;
   adminLock?: AdminLockConfig;
@@ -294,4 +295,62 @@ export interface FullBackupPayload {
   plant2Data?: PlantBackupSlice;
 }
 
-export type NavPage = 'home' | 'search' | 'report' | 'data' | 'settings' | 'standards';
+export interface CertificateHeatGroup {
+  heat: string;
+  date: string;
+  samples: Sample[];
+  ch: ChemValues;
+  bend: string;
+  rebend: string;
+  status: HeatStatus;
+  actualStatus?: HeatStatus;
+  mergeAgt: boolean;
+  mergeA: boolean;
+}
+
+export interface ReportSampleOverride {
+  mass?: number | null;
+  ys?: number | null;
+  ts?: number | null;
+  agt?: number | null;
+  a?: number | null;
+}
+
+export interface ReportGroupOverride {
+  samples?: Record<number, ReportSampleOverride>;
+  ch?: Partial<Record<ChemKey, number | null>>;
+}
+
+export interface SavedReportRecord {
+  id: string;
+  plant: PlantId;
+  refNo: string;
+  party: string;
+  dno: string;
+  tno: string;
+  ddate: string;
+  grade: string;
+  diametersText: string;
+  heatNumbers: string[];
+  searchText: string;
+  meta: CertificateMeta;
+  groups: CertificateHeatGroup[];
+  letterhead: Omit<Letterhead, 'logo'>;
+  leftSignatory: Omit<Signatory, 'signature'>;
+  rightSignatory: Omit<RightSignatory, 'signature'>;
+  calcConfig: CalcConfig;
+  compactMode: boolean;
+  rowsPerPage: number;
+  createdBy: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+}
+
+export type NavPage =
+  | 'home'
+  | 'search'
+  | 'report'
+  | 'reports'
+  | 'data'
+  | 'settings'
+  | 'standards';

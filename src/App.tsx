@@ -5,6 +5,7 @@ import { HomeView } from './components/HomeView';
 import { LoginView } from './components/LoginView';
 import { SearchView } from './components/SearchView';
 import { CertificateView } from './components/CertificateView';
+import { ReportsArchiveView } from './components/ReportsArchiveView';
 import { DataManagementView } from './components/DataManagementView';
 import { SettingsView } from './components/SettingsView';
 import { StandardsView } from './components/StandardsView';
@@ -15,50 +16,75 @@ import { useAuth } from './contexts/AuthContext';
 import { DEFAULT_CALC_CONFIG, buildHeatsFromDays } from './data/standards';
 import { createSampleDayEntries } from './lib/excel';
 import {
+  deleteCloudPlantDays,
+  deleteCloudPlantResults,
+  deleteCloudSavedReport,
+  fetchAllCloudSavedReports,
+  fetchPlantDaysFromCloud,
+  purgeExpiredCloudReports,
   saveCloudBranding,
+  saveCloudPlantRefCounters,
+  saveCloudPlantResult,
   saveCloudPlantSettings,
+  saveCloudSavedReport,
   saveCloudSharedWorkspaceSettings,
+  subscribePlantDaysRealtime,
+  subscribePlantRefCounters,
+  subscribePlantResults,
   subscribePlantSettings,
   subscribePublicBranding,
+  subscribeSavedReports,
   subscribeSharedWorkspaceSettings,
+  uploadPlantDaysToCloud,
+  uploadPlantResultsBatch,
 } from './lib/firebase';
 import {
   DEFAULT_ADMIN_LOCK,
   DEFAULT_APP_BRANDING,
   DEFAULT_LETTERHEAD,
   DEFAULT_PLANTS_CONFIG,
+  DEFAULT_REPORT_RETENTION_DAYS,
   DEFAULT_RIGHT_SIGNATORY,
   DEFAULT_SIGNATORIES,
   addAuditEntry,
   clearRetentionCutoff,
   deleteDaysBatch,
   deleteResultsBatch,
+  deleteSavedReportsBatch,
   loadAdminLock,
   loadAiVisionEnabled,
   loadAllDays,
   loadAllResults,
+  loadAllSavedReports,
   loadAppBranding,
   loadCalcConfig,
+  loadCloudDaysSyncMs,
   loadLetterhead,
   loadManualRows,
   loadPartyHistory,
   loadPlantsConfig,
   loadRefCounters,
+  loadReportRetentionDays,
   loadRetentionCutoff,
   loadRightSignatory,
   loadSignatories,
+  purgeExpiredSavedReportsLocal,
   saveAdminLock,
   saveAiVisionEnabled,
   saveAppBranding,
   saveCalcConfig,
+  saveCloudDaysSyncMs,
   saveDaysBatch,
   saveLetterhead,
   saveManualResult,
   saveManualRows,
   savePlantsConfig,
   saveRefCounters,
+  saveReportRetentionDays,
   saveRetentionCutoff,
   saveRightSignatory,
+  saveSavedReportLocal,
+  saveSavedReportsBatch,
   saveSignatories,
   upsertPartyHistory,
   deletePartyHistoryEntry,
@@ -79,6 +105,7 @@ import type {
   RawDayRow,
   RefCountersMap,
   RightSignatory,
+  SavedReportRecord,
   Signatory,
   UploadPlan,
 } from './types/mtc';
@@ -89,6 +116,7 @@ function readInitialPage(): NavPage {
     hash === 'home' ||
     hash === 'search' ||
     hash === 'report' ||
+    hash === 'reports' ||
     hash === 'data' ||
     hash === 'settings' ||
     hash === 'standards'
@@ -117,13 +145,15 @@ function isCustomizedShared(
   cfg: CalcConfig,
   aiEnabled: boolean,
   plants: PlantsConfig,
-  lock: AdminLockConfig
+  lock: AdminLockConfig,
+  retentionDays: number
 ): boolean {
   return (
     JSON.stringify(cfg) !== JSON.stringify(DEFAULT_CALC_CONFIG) ||
     aiEnabled !== true ||
     JSON.stringify(plants) !== JSON.stringify(DEFAULT_PLANTS_CONFIG) ||
-    Boolean(lock.enabled && lock.pinHash)
+    Boolean(lock.enabled && lock.pinHash) ||
+    retentionDays !== DEFAULT_REPORT_RETENTION_DAYS
   );
 }
 
@@ -190,6 +220,13 @@ export default function App() {
     localStorage.getItem('mtc_active_plant') === 'plant2' ? 'plant2' : 'plant1'
   );
   const [retentionCutoff, setRetentionCutoff] = useState('');
+  const [reportRetentionDays, setReportRetentionDays] = useState<number>(
+    DEFAULT_REPORT_RETENTION_DAYS
+  );
+  const [savedReports, setSavedReports] = useState<SavedReportRecord[]>([]);
+  const [openedSavedReport, setOpenedSavedReport] = useState<SavedReportRecord | null>(null);
+  const [loadingCloudReports, setLoadingCloudReports] = useState(false);
+  const [allCloudReportsLoaded, setAllCloudReportsLoaded] = useState(false);
   const [grade, setGrade] = useState('B420DWR');
   const [selectedHeats, setSelectedHeats] = useState<Set<string>>(() => new Set());
   const [selectedHeatDias, setSelectedHeatDias] = useState<Map<string, number[]>>(
@@ -377,7 +414,7 @@ export default function App() {
 
   const loadPlantSliceFromStorage = useCallback(
     async (targetPlant: PlantId, refTargetPlant: PlantId) => {
-      const [days, results, lh, sigs, rSig, mRows, counters, cutoff] = await Promise.all([
+      const [days, results, lh, sigs, rSig, mRows, counters, cutoff, reports] = await Promise.all([
         loadAllDays(targetPlant),
         loadAllResults(targetPlant),
         loadLetterhead(targetPlant),
@@ -386,6 +423,7 @@ export default function App() {
         loadManualRows(targetPlant),
         loadRefCounters(refTargetPlant),
         loadRetentionCutoff(targetPlant),
+        loadAllSavedReports(targetPlant),
       ]);
       setDaysMap(days);
       setResultsMap(results);
@@ -395,18 +433,21 @@ export default function App() {
       setManualRows(mRows);
       setRefCounters(counters);
       setRetentionCutoff(cutoff);
+      setSavedReports(reports);
+      setAllCloudReportsLoaded(false);
     },
     []
   );
 
   const reloadAllFromStorage = useCallback(async () => {
-    const [plantsCfg, cfg, aiEnabled, branding, lockCfg, parties] = await Promise.all([
+    const [plantsCfg, cfg, aiEnabled, branding, lockCfg, parties, repDays] = await Promise.all([
       loadPlantsConfig(),
       loadCalcConfig(),
       loadAiVisionEnabled(),
       loadAppBranding(),
       loadAdminLock(),
       loadPartyHistory(),
+      loadReportRetentionDays(),
     ]);
 
     const storedPlant: PlantId =
@@ -426,16 +467,27 @@ export default function App() {
     setAppBranding(branding);
     setAdminLock(lockCfg);
     setPartyHistory(parties);
+    setReportRetentionDays(repDays);
 
     await loadPlantSliceFromStorage(resolvedPlant, resolvedRefPlant);
   }, [loadPlantSliceFromStorage]);
 
   const isAdminRef = useRef(isAdmin);
   isAdminRef.current = isAdmin;
+  const userEmailRef = useRef(userProfile?.email ?? '');
+  userEmailRef.current = userProfile?.email ?? '';
   const effectivePlantRef = useRef(effectivePlant);
   effectivePlantRef.current = effectivePlant;
+  const refCountersPlantRef = useRef(refCountersPlant);
+  refCountersPlantRef.current = refCountersPlant;
   const activePlantRef = useRef(activePlant);
   activePlantRef.current = activePlant;
+  const daysMapRef = useRef(daysMap);
+  daysMapRef.current = daysMap;
+  const resultsMapRef = useRef(resultsMap);
+  resultsMapRef.current = resultsMap;
+  const refCountersRef = useRef(refCounters);
+  refCountersRef.current = refCounters;
   const calcConfigRef = useRef(calcConfig);
   calcConfigRef.current = calcConfig;
   const aiVisionRef = useRef(aiVisionEnabled);
@@ -444,6 +496,8 @@ export default function App() {
   plantsConfigRef.current = plantsConfig;
   const adminLockRef = useRef(adminLock);
   adminLockRef.current = adminLock;
+  const reportRetentionDaysRef = useRef(reportRetentionDays);
+  reportRetentionDaysRef.current = reportRetentionDays;
   const letterheadRef = useRef(letterhead);
   letterheadRef.current = letterhead;
   const signatoriesRef = useRef(signatories);
@@ -459,6 +513,15 @@ export default function App() {
     plant1: 'unknown',
     plant2: 'unknown',
   });
+  const resultsBackfilledRef = useRef<Record<PlantId, boolean>>({
+    plant1: false,
+    plant2: false,
+  });
+  const refCountersBackfilledRef = useRef<Record<PlantId, boolean>>({
+    plant1: false,
+    plant2: false,
+  });
+  const purgedReportsRunRef = useRef<string>('');
 
   useEffect(() => {
     let active = true;
@@ -515,15 +578,18 @@ export default function App() {
       (cloudShared) => {
         if (cloudShared) {
           cloudSharedStatusRef.current = 'exists';
+          const repDays = cloudShared.reportRetentionDays ?? DEFAULT_REPORT_RETENTION_DAYS;
           setCalcConfig(cloudShared.calcConfig);
           setAiVisionEnabled(cloudShared.aiVisionEnabled);
           setPlantsConfig(cloudShared.plantsConfig);
           setAdminLock(cloudShared.adminLock);
+          setReportRetentionDays(repDays);
           void Promise.all([
             saveCalcConfig(cloudShared.calcConfig),
             saveAiVisionEnabled(cloudShared.aiVisionEnabled),
             savePlantsConfig(cloudShared.plantsConfig),
             saveAdminLock(cloudShared.adminLock),
+            saveReportRetentionDays(repDays),
           ]);
           if (!cloudShared.plantsConfig.plant2Enabled && activePlantRef.current !== 'plant1') {
             localStorage.setItem('mtc_active_plant', 'plant1');
@@ -548,7 +614,7 @@ export default function App() {
       authStatus === 'authorized' &&
       isAdmin &&
       cloudSharedStatusRef.current === 'missing' &&
-      isCustomizedShared(calcConfig, aiVisionEnabled, plantsConfig, adminLock)
+      isCustomizedShared(calcConfig, aiVisionEnabled, plantsConfig, adminLock, reportRetentionDays)
     ) {
       cloudSharedStatusRef.current = 'exists';
       void saveCloudSharedWorkspaceSettings({
@@ -556,11 +622,21 @@ export default function App() {
         aiVisionEnabled,
         plantsConfig,
         adminLock,
+        reportRetentionDays,
       }).catch((err) => {
         console.error('Failed to auto-seed shared settings:', err);
       });
     }
-  }, [loading, authStatus, isAdmin, calcConfig, aiVisionEnabled, plantsConfig, adminLock]);
+  }, [
+    loading,
+    authStatus,
+    isAdmin,
+    calcConfig,
+    aiVisionEnabled,
+    plantsConfig,
+    adminLock,
+    reportRetentionDays,
+  ]);
 
   // 3. Plant-Scoped Settings Sync (/appSettings/plant1 | /appSettings/plant2)
   useEffect(() => {
@@ -627,6 +703,220 @@ export default function App() {
     rightSignatory,
     retentionCutoff,
   ]);
+
+  // 4A. Plant Excel Common File Days Cloud Sync (PC <-> Mobile, NEVER auto-deleted)
+  useEffect(() => {
+    if (loading || authStatus !== 'authorized') return;
+    const subscribedPlant = effectivePlant;
+    let active = true;
+    let unsub: (() => void) | undefined;
+
+    (async () => {
+      const lastSyncMs = await loadCloudDaysSyncMs(subscribedPlant);
+      if (!active || subscribedPlant !== effectivePlantRef.current) return;
+      const effectiveSinceMs = daysMapRef.current.size === 0 ? 0 : lastSyncMs;
+
+      unsub = subscribePlantDaysRealtime(
+        subscribedPlant,
+        effectiveSinceMs,
+        (entries, maxUpdatedAtMs) => {
+          if (!active || subscribedPlant !== effectivePlantRef.current) return;
+          if (entries.length > 0) {
+            void saveDaysBatch(entries, subscribedPlant);
+            setDaysMap((prev) => {
+              const next = new Map(prev);
+              for (const entry of entries) {
+                next.set(entry.d, entry.rows);
+              }
+              return next;
+            });
+          }
+          if (maxUpdatedAtMs > effectiveSinceMs) {
+            void saveCloudDaysSyncMs(maxUpdatedAtMs, subscribedPlant);
+          }
+        },
+        (err) => {
+          console.error(`Plant days (${subscribedPlant}) sync error:`, err);
+        }
+      );
+
+      // One-time backfill of any local-only Excel days from this device to Cloud
+      const backfillKey = `mtc_days_cloud_backfilled_${subscribedPlant}`;
+      if (localStorage.getItem(backfillKey) !== '1') {
+        try {
+          const localDays = daysMapRef.current;
+          if (localDays.size > 0) {
+            const cloudSnapshot = await fetchPlantDaysFromCloud(subscribedPlant, 0);
+            if (!active || subscribedPlant !== effectivePlantRef.current) return;
+            const cloudDates = new Set(cloudSnapshot.entries.map((e) => e.d));
+            const missingEntries: Array<{ d: string; rows: RawDayRow[] }> = [];
+            for (const [d, rows] of localDays.entries()) {
+              if (!cloudDates.has(d)) {
+                missingEntries.push({ d, rows });
+              }
+            }
+            if (missingEntries.length > 0) {
+              await uploadPlantDaysToCloud(
+                subscribedPlant,
+                missingEntries,
+                userEmailRef.current || 'qc-user'
+              );
+            }
+          }
+          localStorage.setItem(backfillKey, '1');
+        } catch (err) {
+          console.error(`Plant days (${subscribedPlant}) backfill error:`, err);
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+      if (unsub) unsub();
+    };
+  }, [loading, authStatus, effectivePlant]);
+
+  // 4B. Plant Manual Lab Test Results Sync (/plants/{plant}/results)
+  useEffect(() => {
+    if (loading || authStatus !== 'authorized') return;
+    const subscribedPlant = effectivePlant;
+    resultsBackfilledRef.current[subscribedPlant] = false;
+
+    const unsub = subscribePlantResults(
+      subscribedPlant,
+      (cloudResults) => {
+        if (subscribedPlant !== effectivePlantRef.current) return;
+        if (cloudResults.length > 0) {
+          void Promise.all(
+            cloudResults.map((res) => saveManualResult(res, subscribedPlant))
+          );
+          setResultsMap((prev) => {
+            const next = new Map(prev);
+            for (const res of cloudResults) {
+              next.set(res.heat, res);
+            }
+            return next;
+          });
+        }
+
+        if (!resultsBackfilledRef.current[subscribedPlant]) {
+          resultsBackfilledRef.current[subscribedPlant] = true;
+          const cloudHeats = new Set(cloudResults.map((r) => r.heat));
+          const missingLocal: ManualResult[] = [];
+          for (const [heat, res] of resultsMapRef.current.entries()) {
+            if (!cloudHeats.has(heat)) {
+              missingLocal.push(res);
+            }
+          }
+          if (missingLocal.length > 0) {
+            void uploadPlantResultsBatch(subscribedPlant, missingLocal).catch((err) => {
+              console.error(`Plant results (${subscribedPlant}) backfill error:`, err);
+            });
+          }
+        }
+      },
+      (err) => {
+        console.error(`Plant results (${subscribedPlant}) sync error:`, err);
+      }
+    );
+    return () => unsub();
+  }, [loading, authStatus, effectivePlant]);
+
+  // 4C. Plant Ref Counters Sync (/plants/{refCountersPlant}/meta/refCounters)
+  useEffect(() => {
+    if (loading || authStatus !== 'authorized') return;
+    const subscribedRefPlant = refCountersPlant;
+    refCountersBackfilledRef.current[subscribedRefPlant] = false;
+
+    const unsub = subscribePlantRefCounters(
+      subscribedRefPlant,
+      (cloudCounters) => {
+        if (subscribedRefPlant !== refCountersPlantRef.current) return;
+        const localCounters = refCountersRef.current;
+        const merged: RefCountersMap = { ...(cloudCounters ?? {}) };
+        let localAhead = !cloudCounters && Object.keys(localCounters).length > 0;
+
+        for (const [period, val] of Object.entries(localCounters)) {
+          if (typeof val === 'number' && val > (merged[period] ?? 0)) {
+            merged[period] = val;
+            localAhead = true;
+          }
+        }
+
+        if (Object.keys(merged).length > 0) {
+          setRefCounters(merged);
+          void saveRefCounters(merged, subscribedRefPlant);
+        }
+
+        if (!refCountersBackfilledRef.current[subscribedRefPlant] && localAhead) {
+          refCountersBackfilledRef.current[subscribedRefPlant] = true;
+          void saveCloudPlantRefCounters(
+            subscribedRefPlant,
+            merged,
+            userEmailRef.current || 'qc-user'
+          ).catch((err) => {
+            console.error(`Ref counters (${subscribedRefPlant}) backfill error:`, err);
+          });
+        } else {
+          refCountersBackfilledRef.current[subscribedRefPlant] = true;
+        }
+      },
+      (err) => {
+        console.error(`Ref counters (${subscribedRefPlant}) sync error:`, err);
+      }
+    );
+    return () => unsub();
+  }, [loading, authStatus, refCountersPlant]);
+
+  // 4D. Saved MTC Reports Archive Realtime Sync (/plants/{plant}/reports)
+  useEffect(() => {
+    if (loading || authStatus !== 'authorized') return;
+    const subscribedPlant = effectivePlant;
+    const unsub = subscribeSavedReports(
+      subscribedPlant,
+      (cloudReports) => {
+        if (subscribedPlant !== effectivePlantRef.current) return;
+        void saveSavedReportsBatch(cloudReports, subscribedPlant, false);
+        setSavedReports((prev) => {
+          const byId = new Map<string, SavedReportRecord>();
+          for (const r of prev) byId.set(r.id, r);
+          for (const r of cloudReports) byId.set(r.id, r);
+          return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+        });
+      },
+      (err) => {
+        console.error(`Saved reports (${subscribedPlant}) sync error:`, err);
+      }
+    );
+    return () => unsub();
+  }, [loading, authStatus, effectivePlant]);
+
+  // 4E. Admin Auto-Purge Expired Generated Reports ONLY (Excel Common File is NEVER auto-deleted)
+  useEffect(() => {
+    if (loading || authStatus !== 'authorized' || !isAdmin || reportRetentionDays <= 0) {
+      return;
+    }
+    const plantToPurge = effectivePlant;
+    const runKey = `${plantToPurge}|${reportRetentionDays}`;
+    if (purgedReportsRunRef.current === runKey) return;
+    purgedReportsRunRef.current = runKey;
+
+    const cutoffMs = Date.now() - reportRetentionDays * 86_400_000;
+    void (async () => {
+      try {
+        const [cloudDeleted, localDeleted] = await Promise.all([
+          purgeExpiredCloudReports(plantToPurge, cutoffMs),
+          purgeExpiredSavedReportsLocal(cutoffMs, plantToPurge),
+        ]);
+        const removedSet = new Set([...cloudDeleted, ...localDeleted]);
+        if (removedSet.size > 0 && plantToPurge === effectivePlantRef.current) {
+          setSavedReports((prev) => prev.filter((r) => !removedSet.has(r.id)));
+        }
+      } catch (err) {
+        console.error(`Auto-purge saved reports (${plantToPurge}) error:`, err);
+      }
+    })();
+  }, [loading, authStatus, isAdmin, effectivePlant, reportRetentionDays]);
 
   const { heats, diameters, latestDate } = useMemo(
     () => buildHeatsFromDays(daysMap),
@@ -756,8 +1046,17 @@ export default function App() {
     async (next: RefCountersMap) => {
       setRefCounters(next);
       await saveRefCounters(next, refCountersPlant);
+      if (authStatus === 'authorized') {
+        void saveCloudPlantRefCounters(
+          refCountersPlant,
+          next,
+          userEmailRef.current || 'qc-user'
+        ).catch((err) => {
+          console.error('Failed to sync ref counters to cloud:', err);
+        });
+      }
     },
-    [refCountersPlant]
+    [authStatus, refCountersPlant]
   );
 
   const handleChangeManualRows = useCallback(
@@ -786,8 +1085,13 @@ export default function App() {
         next.set(doc.heat, doc);
         return next;
       });
+      if (authStatus === 'authorized') {
+        void saveCloudPlantResult(effectivePlant, doc).catch((err) => {
+          console.error('Failed to sync manual lab result to cloud:', err);
+        });
+      }
     },
-    [effectivePlant]
+    [authStatus, effectivePlant]
   );
 
   const handleSyncPlan = useCallback(
@@ -804,8 +1108,15 @@ export default function App() {
         }
         return next;
       });
+      if (authStatus === 'authorized' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        await uploadPlantDaysToCloud(
+          effectivePlant,
+          entries,
+          userEmailRef.current || 'qc-user'
+        );
+      }
     },
-    [effectivePlant]
+    [authStatus, effectivePlant]
   );
 
   const handleLoadSampleData = useCallback(async () => {
@@ -818,8 +1129,15 @@ export default function App() {
       }
       return next;
     });
+    if (authStatus === 'authorized') {
+      void uploadPlantDaysToCloud(
+        effectivePlant,
+        sampleEntries,
+        userEmailRef.current || 'qc-user'
+      ).catch(() => {});
+    }
     navigate('search');
-  }, [effectivePlant, navigate]);
+  }, [authStatus, effectivePlant, navigate]);
 
   const handlePurgeBeforeDate = useCallback(
     async (cutoffDate: string, keysToDelete: string[], goneHeats: string[]) => {
@@ -848,12 +1166,16 @@ export default function App() {
 
       setRetentionCutoff(nextCutoff);
       if (isAdminRef.current) {
-        await saveCloudPlantSettings(effectivePlant, {
-          letterhead: letterheadRef.current,
-          signatories: signatoriesRef.current,
-          rightSignatory: rightSignatoryRef.current,
-          retentionCutoff: nextCutoff,
-        });
+        await Promise.all([
+          deleteCloudPlantDays(effectivePlant, keysToDelete),
+          deleteCloudPlantResults(effectivePlant, removedResultHeats),
+          saveCloudPlantSettings(effectivePlant, {
+            letterhead: letterheadRef.current,
+            signatories: signatoriesRef.current,
+            rightSignatory: rightSignatoryRef.current,
+            retentionCutoff: nextCutoff,
+          }),
+        ]);
       }
       setDaysMap((prev) => {
         const next = new Map(prev);
@@ -945,6 +1267,7 @@ export default function App() {
       if (nextPlant === activePlant) return;
       localStorage.setItem('mtc_active_plant', nextPlant);
       setActivePlant(nextPlant);
+      setOpenedSavedReport(null);
       setSelectedHeats(new Set());
       setSelectedHeatDias(new Map());
       setMultiDiaQueue([]);
@@ -967,11 +1290,13 @@ export default function App() {
           aiVisionEnabled: aiVisionRef.current,
           plantsConfig: nextCfg,
           adminLock: adminLockRef.current,
+          reportRetentionDays: reportRetentionDaysRef.current,
         });
       }
       if (!nextCfg.plant2Enabled && activePlant !== 'plant1') {
         localStorage.setItem('mtc_active_plant', 'plant1');
         setActivePlant('plant1');
+        setOpenedSavedReport(null);
         setSelectedHeats(new Set());
         setSelectedHeatDias(new Map());
         setMultiDiaQueue([]);
@@ -998,6 +1323,7 @@ export default function App() {
         aiVisionEnabled: aiVisionRef.current,
         plantsConfig: plantsConfigRef.current,
         adminLock: adminLockRef.current,
+        reportRetentionDays: reportRetentionDaysRef.current,
       });
     }
   }, []);
@@ -1011,6 +1337,7 @@ export default function App() {
         aiVisionEnabled: enabled,
         plantsConfig: plantsConfigRef.current,
         adminLock: adminLockRef.current,
+        reportRetentionDays: reportRetentionDaysRef.current,
       });
     }
   }, []);
@@ -1035,9 +1362,83 @@ export default function App() {
         aiVisionEnabled: aiVisionRef.current,
         plantsConfig: plantsConfigRef.current,
         adminLock: lockCfg,
+        reportRetentionDays: reportRetentionDaysRef.current,
       });
     }
   }, []);
+
+  const handleSaveReportRetentionDays = useCallback(async (days: number) => {
+    const clean = Math.max(0, Math.min(365, Math.round(days)));
+    await saveReportRetentionDays(clean);
+    setReportRetentionDays(clean);
+    if (isAdminRef.current) {
+      await saveCloudSharedWorkspaceSettings({
+        calcConfig: calcConfigRef.current,
+        aiVisionEnabled: aiVisionRef.current,
+        plantsConfig: plantsConfigRef.current,
+        adminLock: adminLockRef.current,
+        reportRetentionDays: clean,
+      });
+    }
+  }, []);
+
+  const handleSaveReportArchive = useCallback(
+    async (report: SavedReportRecord) => {
+      await saveSavedReportLocal(report);
+      setSavedReports((prev) => {
+        const filtered = prev.filter((r) => r.id !== report.id);
+        return [report, ...filtered].sort((a, b) => b.createdAtMs - a.createdAtMs);
+      });
+      setOpenedSavedReport((prev) => (prev && prev.id === report.id ? report : prev));
+      if (authStatus === 'authorized') {
+        const synced = await saveCloudSavedReport(report.plant, report);
+        await saveSavedReportLocal(synced);
+        setSavedReports((prev) => {
+          const filtered = prev.filter((r) => r.id !== synced.id);
+          return [synced, ...filtered].sort((a, b) => b.createdAtMs - a.createdAtMs);
+        });
+      }
+    },
+    [authStatus]
+  );
+
+  const handleDeleteSavedReport = useCallback(
+    async (report: SavedReportRecord) => {
+      if (!isAdminRef.current) return;
+      if (authStatus === 'authorized') {
+        await deleteCloudSavedReport(report.plant, report.id);
+      }
+      await deleteSavedReportsBatch([report.id], report.plant);
+      setSavedReports((prev) => prev.filter((r) => r.id !== report.id));
+      setOpenedSavedReport((prev) => (prev && prev.id === report.id ? null : prev));
+    },
+    [authStatus]
+  );
+
+  const handleLoadAllCloudReports = useCallback(async () => {
+    if (authStatus !== 'authorized' || loadingCloudReports) return;
+    setLoadingCloudReports(true);
+    try {
+      const targetPlant = effectivePlant;
+      const all = await fetchAllCloudSavedReports(targetPlant);
+      await saveSavedReportsBatch(all, targetPlant, true);
+      if (targetPlant === effectivePlantRef.current) {
+        setSavedReports(all);
+        setAllCloudReportsLoaded(true);
+      }
+    } finally {
+      setLoadingCloudReports(false);
+    }
+  }, [authStatus, effectivePlant, loadingCloudReports]);
+
+  const handleOpenSavedReport = useCallback(
+    (report: SavedReportRecord) => {
+      setOpenedSavedReport(report);
+      setGrade(report.grade);
+      navigate('report');
+    },
+    [navigate]
+  );
 
   const handleSavePartyHistory = useCallback(
     async (entry: { party: string; addr: string; dno: string; tno: string }) => {
@@ -1055,6 +1456,7 @@ export default function App() {
   const handleRestoreBackupComplete = useCallback(async () => {
     setSelectedHeats(new Set());
     setSelectedHeatDias(new Map());
+    setOpenedSavedReport(null);
     await reloadAllFromStorage();
     if (isAdminRef.current) {
       const [
@@ -1063,6 +1465,7 @@ export default function App() {
         aiEnabled,
         plantsCfg,
         lockCfg,
+        repDays,
         p1Lh,
         p1Sigs,
         p1RSig,
@@ -1077,6 +1480,7 @@ export default function App() {
         loadAiVisionEnabled(),
         loadPlantsConfig(),
         loadAdminLock(),
+        loadReportRetentionDays(),
         loadLetterhead('plant1'),
         loadSignatories('plant1'),
         loadRightSignatory('plant1'),
@@ -1093,6 +1497,7 @@ export default function App() {
           aiVisionEnabled: aiEnabled,
           plantsConfig: plantsCfg,
           adminLock: lockCfg,
+          reportRetentionDays: repDays,
         }),
         saveCloudPlantSettings('plant1', {
           letterhead: p1Lh,
@@ -1139,6 +1544,7 @@ export default function App() {
         onNavigate={navigate}
         appBranding={appBranding}
         selectedCount={selectedHeats.size + manualRows.length}
+        savedReportsCount={savedReports.length}
         heatCount={heats.length}
         dayCount={daysMap.size}
         latestDate={latestDate}
@@ -1347,6 +1753,30 @@ export default function App() {
               onPreviewGenerated={() => {
                 if (autoHideSidebar) setSidebarHidden(true);
               }}
+              reportRetentionDays={reportRetentionDays}
+              openedSavedReport={openedSavedReport}
+              onClearOpenedReport={() => setOpenedSavedReport(null)}
+              onSaveReportArchive={handleSaveReportArchive}
+              onOpenReportsArchive={() => navigate('reports')}
+            />
+          )}
+
+          {activePage === 'reports' && (
+            <ReportsArchiveView
+              lang={lang}
+              activePlantLabel={activePlantLabel}
+              reports={savedReports}
+              reportRetentionDays={reportRetentionDays}
+              isAdmin={isAdmin}
+              letterhead={letterhead}
+              signatories={signatories}
+              rightSignatory={rightSignatory}
+              loadingCloud={loadingCloudReports}
+              allCloudLoaded={allCloudReportsLoaded}
+              onLoadAllCloudReports={handleLoadAllCloudReports}
+              onOpenReport={handleOpenSavedReport}
+              onDeleteReport={handleDeleteSavedReport}
+              onGoToBuilder={() => navigate('report')}
             />
           )}
 
@@ -1370,6 +1800,8 @@ export default function App() {
               daysMap={daysMap}
               resultsMap={resultsMap}
               retentionCutoff={retentionCutoff}
+              reportRetentionDays={reportRetentionDays}
+              onSaveReportRetentionDays={handleSaveReportRetentionDays}
               letterhead={letterhead}
               signatories={signatories}
               rightSignatory={rightSignatory}

@@ -36,6 +36,23 @@ service cloud.firestore {
         && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
     }
 
+    function isValidPlantId(plantId) {
+      return plantId in ['plant1', 'plant2'];
+    }
+
+    function isValidDateId(id) {
+      return id is string
+        && id.size() == 10
+        && id.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidSafeId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isBootstrapAdmin() {
       return isVerifiedUser() && userEmail() == 'aisomoy7@gmail.com';
     }
@@ -131,7 +148,9 @@ service cloud.firestore {
 
     function isValidSharedWorkspaceSettings(data) {
       return data.keys().hasAll(['calcConfig', 'aiVisionEnabled', 'plantsConfig', 'adminLock', 'updatedAt'])
-        && data.keys().hasOnly(['calcConfig', 'aiVisionEnabled', 'plantsConfig', 'adminLock', 'updatedAt'])
+        && data.keys().hasOnly([
+          'calcConfig', 'aiVisionEnabled', 'plantsConfig', 'adminLock', 'reportRetentionDays', 'updatedAt'
+        ])
         && data.calcConfig is map
         && data.calcConfig.keys().hasAll([
           'autoCalculate', 'actualDiaFactor', 'piConstant', 'loadDivisor',
@@ -163,6 +182,7 @@ service cloud.firestore {
         && data.adminLock.keys().hasOnly(['enabled', 'pinHash'])
         && data.adminLock.enabled is bool
         && data.adminLock.pinHash is string && data.adminLock.pinHash.size() <= 128
+        && (!('reportRetentionDays' in data) || (data.reportRetentionDays is int && data.reportRetentionDays >= 0 && data.reportRetentionDays <= 365))
         && data.updatedAt is timestamp;
     }
 
@@ -188,6 +208,7 @@ service cloud.firestore {
         && data.letterhead.logo is string && data.letterhead.logo.size() <= 260000
         && data.signatories is list
         && data.signatories.size() <= 20
+        && (data.signatories.size() == 0 || data.signatories[0] is map)
         && data.rightSignatory is map
         && data.rightSignatory.keys().hasAll(['name', 'title', 'company', 'signature'])
         && data.rightSignatory.keys().hasOnly(['name', 'title', 'company', 'signature'])
@@ -196,6 +217,98 @@ service cloud.firestore {
         && data.rightSignatory.company is string && data.rightSignatory.company.size() <= 160
         && data.rightSignatory.signature is string && data.rightSignatory.signature.size() <= 160000
         && data.retentionCutoff is string && data.retentionCutoff.size() <= 20
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlantDayDoc(data, dateId) {
+      return data.keys().hasAll(['d', 'n', 'rows', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['d', 'n', 'rows', 'updatedBy', 'updatedAt'])
+        && data.d is string
+        && data.d == dateId
+        && isValidDateId(data.d)
+        && data.n is int
+        && data.n >= 0
+        && data.n <= 1500
+        && data.rows is list
+        && data.rows.size() == data.n
+        && data.rows.size() <= 1500
+        && (data.rows.size() == 0 || data.rows[0] is map)
+        && data.updatedBy is string
+        && data.updatedBy.size() >= 1
+        && data.updatedBy.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlantResultDoc(data) {
+      return data.keys().hasAll(['heat', 'bend', 'rebend', 'el', 'by', 'at', 'updatedAt'])
+        && data.keys().hasOnly(['heat', 'bend', 'rebend', 'el', 'by', 'at', 'updatedAt'])
+        && data.heat is string
+        && data.heat.size() >= 1
+        && data.heat.size() <= 120
+        && (data.bend == null || (data.bend is string && data.bend in ['', 'Satisfactory', 'Unsatisfactory']))
+        && (data.rebend == null || (data.rebend is string && data.rebend in ['', 'Satisfactory', 'Unsatisfactory']))
+        && data.el is list
+        && data.el.size() <= 50
+        && (data.el.size() == 0 || data.el[0] is map)
+        && data.by is string
+        && data.by.size() >= 1
+        && data.by.size() <= 120
+        && data.at is number
+        && data.at >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRefCountersDoc(data) {
+      return data.keys().hasAll(['counters', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['counters', 'updatedBy', 'updatedAt'])
+        && data.counters is map
+        && data.counters.size() <= 100
+        && data.updatedBy is string
+        && data.updatedBy.size() >= 1
+        && data.updatedBy.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedReportDoc(data, plantId, reportId) {
+      return data.keys().hasAll([
+          'id', 'plant', 'refNo', 'party', 'dno', 'tno', 'ddate',
+          'grade', 'diametersText', 'heatNumbers', 'searchText',
+          'meta', 'groups', 'letterhead', 'leftSignatory', 'rightSignatory',
+          'calcConfig', 'compactMode', 'rowsPerPage',
+          'createdBy', 'createdAtMs', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'plant', 'refNo', 'party', 'dno', 'tno', 'ddate',
+          'grade', 'diametersText', 'heatNumbers', 'searchText',
+          'meta', 'groups', 'letterhead', 'leftSignatory', 'rightSignatory',
+          'calcConfig', 'compactMode', 'rowsPerPage',
+          'createdBy', 'createdAtMs', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == reportId
+        && data.plant is string && data.plant == plantId && isValidPlantId(data.plant)
+        && data.refNo is string && data.refNo.size() >= 1 && data.refNo.size() <= 120
+        && data.party is string && data.party.size() <= 200
+        && data.dno is string && data.dno.size() <= 120
+        && data.tno is string && data.tno.size() <= 120
+        && data.ddate is string && data.ddate.size() <= 20
+        && data.grade is string && data.grade.size() >= 1 && data.grade.size() <= 40
+        && data.diametersText is string && data.diametersText.size() <= 120
+        && data.heatNumbers is list && data.heatNumbers.size() <= 100
+        && (data.heatNumbers.size() == 0 || data.heatNumbers[0] is string)
+        && data.searchText is string && data.searchText.size() <= 1500
+        && data.meta is map
+        && data.groups is list && data.groups.size() >= 1 && data.groups.size() <= 100
+        && data.groups[0] is map
+        && data.letterhead is map
+        && data.leftSignatory is map
+        && data.rightSignatory is map
+        && data.calcConfig is map
+        && data.compactMode is bool
+        && data.rowsPerPage is int && data.rowsPerPage >= 1 && data.rowsPerPage <= 50
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 160
+        && data.createdAtMs is number && data.createdAtMs > 0
+        && data.expiresAtMs is number && data.expiresAtMs >= 0
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -226,13 +339,70 @@ service cloud.firestore {
 
     // Plant-scoped settings (plant1, plant2) synced across devices for active authorized QC team members
     match /appSettings/{plantDocId} {
-      allow get: if plantDocId in ['plant1', 'plant2'] && isActiveAuthorizedUser();
+      allow get: if isValidPlantId(plantDocId) && isActiveAuthorizedUser();
       allow list: if false;
-      allow create, update: if plantDocId in ['plant1', 'plant2']
+      allow create, update: if isValidPlantId(plantDocId)
         && isAdmin()
         && isValidPlantSettings(incoming())
         && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    // Plant Excel Common File days (uploadable & readable by Admin + Approved Operators; never auto-deleted)
+    match /plants/{plantId}/days/{dateId} {
+      allow get: if isValidPlantId(plantId) && isValidDateId(dateId) && isActiveAuthorizedUser();
+      allow list: if isValidPlantId(plantId) && isActiveAuthorizedUser();
+      allow create, update: if isValidPlantId(plantId)
+        && isValidDateId(dateId)
+        && isActiveAuthorizedUser()
+        && isValidPlantDayDoc(incoming(), dateId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidPlantId(plantId) && isValidDateId(dateId) && isAdmin();
+    }
+
+    // Plant manual lab test results (Bend/Re-Bend/Elongation)
+    match /plants/{plantId}/results/{resultId} {
+      allow get: if isValidPlantId(plantId) && isValidSafeId(resultId) && isActiveAuthorizedUser();
+      allow list: if isValidPlantId(plantId) && isActiveAuthorizedUser();
+      allow create, update: if isValidPlantId(plantId)
+        && isValidSafeId(resultId)
+        && isActiveAuthorizedUser()
+        && isValidPlantResultDoc(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidPlantId(plantId) && isValidSafeId(resultId) && isAdmin();
+    }
+
+    // Plant operational counters (MTC Ref No. sequence)
+    match /plants/{plantId}/meta/{metaId} {
+      allow get: if isValidPlantId(plantId) && metaId == 'refCounters' && isActiveAuthorizedUser();
+      allow list: if false;
+      allow create, update: if isValidPlantId(plantId)
+        && metaId == 'refCounters'
+        && isActiveAuthorizedUser()
+        && isValidRefCountersDoc(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Plant archived generated MTC reports (searchable across devices; Admin purges expired 60/90-day records)
+    match /plants/{plantId}/reports/{reportId} {
+      allow get: if isValidPlantId(plantId) && isValidSafeId(reportId) && isActiveAuthorizedUser();
+      allow list: if isValidPlantId(plantId) && isActiveAuthorizedUser();
+      allow create: if isValidPlantId(plantId)
+        && isValidSafeId(reportId)
+        && isActiveAuthorizedUser()
+        && isValidSavedReportDoc(incoming(), plantId, reportId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidPlantId(plantId)
+        && isValidSafeId(reportId)
+        && isActiveAuthorizedUser()
+        && isValidSavedReportDoc(incoming(), plantId, reportId)
+        && incoming().id == existing().id
+        && incoming().plant == existing().plant
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidPlantId(plantId) && isValidSafeId(reportId) && isAdmin();
     }
 
     // Admin-managed allowlist

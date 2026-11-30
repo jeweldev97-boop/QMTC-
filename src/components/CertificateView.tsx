@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertTriangle,
+  Archive,
   ArrowLeft,
   Camera,
   Check,
@@ -13,10 +14,12 @@ import {
   FileSpreadsheet,
   History,
   Loader2,
+  Pencil,
   Plus,
   Printer,
   RefreshCw,
   RotateCcw,
+  Save,
   Share2,
   Sparkles,
   Trash2,
@@ -27,6 +30,7 @@ import {
   CHEM_KEYS,
   GRADE_NAMES,
   STANDARDS,
+  applyReportGroupOverrides,
   computeSampleDerived,
   evalHeatStatus,
   formatDateDisplay,
@@ -42,13 +46,15 @@ import {
   triggerFileDownload,
 } from '../lib/excel';
 import { createCertificatePdfFile, downloadCertificatePdf } from '../lib/pdf';
-import { auth } from '../lib/firebase';
+import { auth, buildReportDocId } from '../lib/firebase';
 import { getHeatDiameterOptions } from './MultiDiaModal';
 import { deriveShortCode, formatMtcRefNo, getMtcPeriod } from '../lib/refNumber';
 import type {
   BendResult,
   CalcConfig,
+  CertificateHeatGroup,
   CertificateMeta,
+  ChemKey,
   HeatRecord,
   HeatSlipExtract,
   HeatSlipItem,
@@ -60,7 +66,10 @@ import type {
   PartyRecord,
   PlantId,
   RefCountersMap,
+  ReportGroupOverride,
+  ReportSampleOverride,
   RightSignatory,
+  SavedReportRecord,
   Signatory,
 } from '../types/mtc';
 
@@ -98,6 +107,11 @@ interface CertificateViewProps {
   onDeletePartyHistory: (id: string) => Promise<void>;
   onGoToSearch: () => void;
   onPreviewGenerated?: () => void;
+  reportRetentionDays: number;
+  openedSavedReport: SavedReportRecord | null;
+  onClearOpenedReport: () => void;
+  onSaveReportArchive: (report: SavedReportRecord) => Promise<void>;
+  onOpenReportsArchive?: () => void;
 }
 
 interface SlipReviewRow extends HeatSlipItem {
@@ -212,6 +226,88 @@ async function prepareImageForApi(file: File): Promise<{
   });
 }
 
+function EditableCellInput({
+  value,
+  decimals,
+  step,
+  widthClass = 'w-14',
+  onCommit,
+  ariaLabel,
+}: {
+  value: number | null;
+  decimals: number;
+  step: string;
+  widthClass?: string;
+  onCommit: (next: number | null) => void;
+  ariaLabel: string;
+}) {
+  const formatted =
+    value != null && Number.isFinite(value)
+      ? decimals === 0
+        ? String(Math.round(value))
+        : value.toFixed(decimals)
+      : '';
+  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState(formatted);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(formatted);
+    }
+  }, [formatted, focused]);
+
+  return (
+    <>
+      <input
+        type="number"
+        inputMode="decimal"
+        step={step}
+        min={0}
+        value={focused ? draft : formatted}
+        aria-label={ariaLabel}
+        onFocus={(e) => {
+          setFocused(true);
+          setDraft(formatted);
+          e.currentTarget.select();
+        }}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          if (raw.trim() === '') {
+            onCommit(null);
+            return;
+          }
+          const n = Number(raw);
+          if (Number.isFinite(n) && n >= 0) {
+            onCommit(n);
+          }
+        }}
+        onBlur={() => {
+          setFocused(false);
+          if (draft.trim() === '') {
+            onCommit(null);
+            return;
+          }
+          const n = Number(draft);
+          if (Number.isFinite(n) && n >= 0) {
+            onCommit(n);
+          } else {
+            setDraft(formatted);
+          }
+        }}
+        className={`no-print ${widthClass} px-1 py-0.5 text-center font-mono-num text-[10px] rounded border border-blue-400 bg-blue-50/80 text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-600`}
+      />
+      <span className="hidden print:inline">
+        {value != null && Number.isFinite(value)
+          ? decimals === 0
+            ? Math.round(value)
+            : formatValue(value, decimals)
+          : '—'}
+      </span>
+    </>
+  );
+}
+
 export function CertificateView({
   lang,
   activePlant,
@@ -241,6 +337,11 @@ export function CertificateView({
   onDeletePartyHistory,
   onGoToSearch,
   onPreviewGenerated,
+  reportRetentionDays,
+  openedSavedReport,
+  onClearOpenedReport,
+  onSaveReportArchive,
+  onOpenReportsArchive,
 }: CertificateViewProps) {
   const [meta, setMeta] = useState<CertificateMeta>({
     party: '',
@@ -268,6 +369,10 @@ export function CertificateView({
     copied: boolean;
   } | null>(null);
   const [partyDropdownOpen, setPartyDropdownOpen] = useState<boolean>(false);
+  const [editPreviewMode, setEditPreviewMode] = useState<boolean>(false);
+  const [groupOverrides, setGroupOverrides] = useState<Record<number, ReportGroupOverride>>({});
+  const [archiveSaving, setArchiveSaving] = useState<boolean>(false);
+  const [lastSavedRef, setLastSavedRef] = useState<string>('');
 
   // AI Vision state: LD Card
   const [ldPreview, setLdPreview] = useState('');
@@ -284,6 +389,7 @@ export function CertificateView({
   const certTableRef = useRef<HTMLTableElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const partyWrapperRef = useRef<HTMLDivElement | null>(null);
+  const lastHydratedReportKeyRef = useRef<string>('');
 
   useEffect(() => {
     const handleOutsideClick = (ev: MouseEvent) => {
@@ -379,19 +485,50 @@ export function CertificateView({
   );
 
   useEffect(() => {
+    if (!openedSavedReport) {
+      lastHydratedReportKeyRef.current = '';
+      return;
+    }
+    const hydrateKey = `${openedSavedReport.id}|${openedSavedReport.createdAtMs}`;
+    if (lastHydratedReportKeyRef.current === hydrateKey) return;
+    lastHydratedReportKeyRef.current = hydrateKey;
+
+    setRefManualOverride(true);
+    setLockedRef(null);
+    setMeta({ ...openedSavedReport.meta, ref: openedSavedReport.refNo });
+    setRowsPerPage(openedSavedReport.rowsPerPage || 9);
+    setCompactMode(Boolean(openedSavedReport.compactMode));
+    setGroupOverrides({});
+    setEditPreviewMode(false);
+    setLastSavedRef(openedSavedReport.refNo);
+    setShareFallback(null);
+    setPreviewGenerated(true);
+    if (openedSavedReport.grade && GRADE_NAMES.includes(openedSavedReport.grade)) {
+      onGradeChange(openedSavedReport.grade);
+    }
+    setTimeout(() => {
+      previewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  }, [openedSavedReport, onGradeChange]);
+
+  useEffect(() => {
+    if (openedSavedReport && openedSavedReport.plant === activePlant) return;
     setLockedRef(null);
     setPreviewGenerated(false);
+    setGroupOverrides({});
+    setEditPreviewMode(false);
+    setLastSavedRef('');
     setShareFallback(null);
     setSlipRows([]);
     setSlipPreview('');
     setSlipError('');
-  }, [activePlant]);
+  }, [activePlant, openedSavedReport]);
 
   useEffect(() => {
-    if (!refManualOverride) {
+    if (!refManualOverride && !openedSavedReport) {
       setMeta((prev) => (prev.ref === autoRefNo ? prev : { ...prev, ref: autoRefNo }));
     }
-  }, [autoRefNo, refManualOverride]);
+  }, [autoRefNo, refManualOverride, openedSavedReport]);
 
   // Re-evaluate slip rows when Excel heats database changes
   useEffect(() => {
@@ -412,18 +549,125 @@ export function CertificateView({
     [heats, selectedHeats]
   );
 
-  const { groups, diametersText } = useMemo(
+  const selectionSignature = useMemo(
     () =>
-      buildCertificateHeatGroups({
-        selectedHeats: chosenHeats,
-        selectedHeatDias,
-        manualRows,
-        grade,
-        resultsMap,
-        calcConfig,
-      }),
-    [chosenHeats, selectedHeatDias, manualRows, grade, resultsMap, calcConfig]
+      `${chosenHeats.map((h) => h.heat).join(',')}|${manualRows.length}|${grade}|${selectedHeatDias.size}`,
+    [chosenHeats, manualRows.length, grade, selectedHeatDias.size]
   );
+
+  useEffect(() => {
+    if (!openedSavedReport) {
+      setGroupOverrides({});
+    }
+  }, [selectionSignature, openedSavedReport]);
+
+  const effectiveCalcConfig = openedSavedReport?.calcConfig ?? calcConfig;
+
+  const { baseGroups, diametersText } = useMemo(() => {
+    if (openedSavedReport) {
+      return {
+        baseGroups: openedSavedReport.groups,
+        diametersText: openedSavedReport.diametersText,
+      };
+    }
+    const built = buildCertificateHeatGroups({
+      selectedHeats: chosenHeats,
+      selectedHeatDias,
+      manualRows,
+      grade,
+      resultsMap,
+      calcConfig,
+    });
+    return {
+      baseGroups: built.groups,
+      diametersText: built.diametersText,
+    };
+  }, [
+    openedSavedReport,
+    chosenHeats,
+    selectedHeatDias,
+    manualRows,
+    grade,
+    resultsMap,
+    calcConfig,
+  ]);
+
+  const groups: CertificateHeatGroup[] = useMemo(
+    () => applyReportGroupOverrides(baseGroups, groupOverrides),
+    [baseGroups, groupOverrides]
+  );
+
+  const overrideEditCount = useMemo(() => {
+    let count = 0;
+    for (const gOv of Object.values(groupOverrides)) {
+      if (gOv.ch) count += Object.keys(gOv.ch).length;
+      if (gOv.samples) {
+        for (const sOv of Object.values(gOv.samples)) {
+          count += Object.keys(sOv).length;
+        }
+      }
+    }
+    return count;
+  }, [groupOverrides]);
+
+  const handleUpdateSampleOverride = (
+    gIdx: number,
+    sIdx: number,
+    patch: ReportSampleOverride
+  ) => {
+    setGroupOverrides((prev) => {
+      const prevGroup = prev[gIdx] ?? {};
+      const prevSamples = prevGroup.samples ?? {};
+      const prevSample = prevSamples[sIdx] ?? {};
+      return {
+        ...prev,
+        [gIdx]: {
+          ...prevGroup,
+          samples: {
+            ...prevSamples,
+            [sIdx]: {
+              ...prevSample,
+              ...patch,
+            },
+          },
+        },
+      };
+    });
+  };
+
+  const handleUpdateChemOverride = (
+    gIdx: number,
+    key: ChemKey,
+    val: number | null
+  ) => {
+    setGroupOverrides((prev) => {
+      const prevGroup = prev[gIdx] ?? {};
+      return {
+        ...prev,
+        [gIdx]: {
+          ...prevGroup,
+          ch: {
+            ...(prevGroup.ch ?? {}),
+            [key]: val,
+          },
+        },
+      };
+    });
+  };
+
+  const handleResetOverrides = () => {
+    setGroupOverrides({});
+  };
+
+  const handleExitOpenedReport = () => {
+    setGroupOverrides({});
+    setEditPreviewMode(false);
+    setRefManualOverride(false);
+    setLockedRef(null);
+    setLastSavedRef('');
+    setPreviewGenerated(false);
+    onClearOpenedReport();
+  };
 
   const pageChunks = useMemo(
     () =>
@@ -668,6 +912,86 @@ export function CertificateView({
     setMeta((prev) => ({ ...prev, ref: autoRefNo }));
   };
 
+  const persistArchiveReportSnapshot = async (overrideRefNo?: string) => {
+    if (groups.length === 0) return;
+    const currentRef = (overrideRefNo ?? meta.ref ?? autoRefNo).trim();
+    if (!currentRef) return;
+
+    const createdAtMs = openedSavedReport?.createdAtMs ?? Date.now();
+    const expiresAtMs =
+      reportRetentionDays > 0
+        ? createdAtMs + reportRetentionDays * 86_400_000
+        : 0;
+    const reportId = openedSavedReport?.id || buildReportDocId(currentRef);
+
+    const { logo: _dropLogo, ...lhWithoutLogo } = letterhead;
+    const { signature: _dropLeftSig, ...leftSigWithoutImg } = leftSignatory ?? {
+      id: 'sig-1',
+      name: '',
+      shortCode: 'QC',
+      title: 'Shift In-Charge, QC',
+      company: 'GPH Ispat Ltd.',
+      signature: '',
+    };
+    const { signature: _dropRightSig, ...rightSigWithoutImg } = rightSignatory;
+
+    const cleanHeatNumbers = Array.from(
+      new Set(groups.map((g) => g.heat.trim()).filter(Boolean))
+    );
+    const searchRaw = [
+      currentRef,
+      meta.party.trim(),
+      meta.dno.trim(),
+      meta.tno.trim(),
+      meta.ddate.trim(),
+      grade,
+      diametersText,
+      ...cleanHeatNumbers,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+
+    const record: SavedReportRecord = {
+      id: reportId,
+      plant: openedSavedReport?.plant ?? activePlant,
+      refNo: currentRef,
+      party: meta.party.trim(),
+      dno: meta.dno.trim(),
+      tno: meta.tno.trim(),
+      ddate: meta.ddate.trim(),
+      grade,
+      diametersText,
+      heatNumbers: cleanHeatNumbers,
+      searchText: searchRaw,
+      meta: { ...meta, ref: currentRef },
+      groups,
+      letterhead: lhWithoutLogo,
+      leftSignatory: leftSigWithoutImg,
+      rightSignatory: rightSigWithoutImg,
+      calcConfig: effectiveCalcConfig,
+      compactMode,
+      rowsPerPage: Math.min(50, Math.max(1, Math.round(rowsPerPage || 9))),
+      createdBy:
+        openedSavedReport?.createdBy ||
+        auth.currentUser?.email ||
+        leftSigWithoutImg.name ||
+        'QC Operator',
+      createdAtMs,
+      expiresAtMs,
+    };
+
+    setArchiveSaving(true);
+    try {
+      await onSaveReportArchive(record);
+      setLastSavedRef(currentRef);
+    } catch (err) {
+      console.error('Failed to save certificate archive:', err);
+    } finally {
+      setArchiveSaving(false);
+    }
+  };
+
   const handleGenerate = async () => {
     if (groups.length === 0) {
       setNotice(t(lang, 'selectAtLeastOne'));
@@ -675,19 +999,22 @@ export function CertificateView({
     }
     setNotice('');
 
-    if (!refManualOverride && (!lockedRef || lockedRef.period !== mtcPeriod)) {
+    let lockedRefNo = (meta.ref || autoRefNo).trim();
+    if (!refManualOverride && !openedSavedReport && (!lockedRef || lockedRef.period !== mtcPeriod)) {
       const seq = refCounters[mtcPeriod] ?? 1;
+      lockedRefNo = formatMtcRefNo(mtcPeriod, officerShortCode, seq, plantRefTag);
       setLockedRef({ period: mtcPeriod, seq });
       try {
         await onSaveRefCounters({ ...refCounters, [mtcPeriod]: seq + 1 });
       } catch {
-        // Keep preview working even if IndexedDB counter update encounters an error
+        // Keep preview working even if counter update encounters an error
       }
     }
 
     persistCurrentPartyIfPresent();
     setPreviewGenerated(true);
     onPreviewGenerated?.();
+    void persistArchiveReportSnapshot(lockedRefNo);
     setTimeout(() => {
       previewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 50);
@@ -696,6 +1023,7 @@ export function CertificateView({
   const handleDownloadPdf = async () => {
     if (groups.length === 0 || pdfDownloading) return;
     persistCurrentPartyIfPresent();
+    void persistArchiveReportSnapshot();
     setPdfDownloading(true);
     setNotice('');
     try {
@@ -705,7 +1033,7 @@ export function CertificateView({
         grade,
         letterhead,
         meta,
-        calcConfig,
+        calcConfig: effectiveCalcConfig,
         leftSignatory,
         rightSignatory,
         rowsPerPage,
@@ -740,6 +1068,7 @@ export function CertificateView({
   const handleShareWhatsAppPdf = async () => {
     if (groups.length === 0 || pdfSharing) return;
     persistCurrentPartyIfPresent();
+    void persistArchiveReportSnapshot();
     setPdfSharing(true);
     setNotice('');
     setShareFallback(null);
@@ -751,7 +1080,7 @@ export function CertificateView({
         grade,
         letterhead,
         meta,
-        calcConfig,
+        calcConfig: effectiveCalcConfig,
         leftSignatory,
         rightSignatory,
         rowsPerPage,
@@ -811,13 +1140,14 @@ export function CertificateView({
   const handleDownloadHtml = () => {
     if (groups.length === 0) return;
     persistCurrentPartyIfPresent();
+    void persistArchiveReportSnapshot();
     const html = buildCertificateHtmlDocument({
       groups,
       diametersText,
       grade,
       letterhead,
       meta,
-      calcConfig,
+      calcConfig: effectiveCalcConfig,
       leftSignatory,
       rightSignatory,
       rowsPerPage,
@@ -829,6 +1159,7 @@ export function CertificateView({
 
   const handleDownloadExcel = () => {
     if (!certTableRef.current) return;
+    void persistArchiveReportSnapshot();
     downloadCertificateExcel({
       tableElement: certTableRef.current,
       letterhead,
@@ -838,6 +1169,7 @@ export function CertificateView({
   };
 
   const handlePrint = () => {
+    void persistArchiveReportSnapshot();
     try {
       window.print();
     } catch {
@@ -1263,6 +1595,47 @@ export function CertificateView({
         </section>
       )}
 
+      {/* Saved Report Archive Banner (when opened from Saved Reports) */}
+      {openedSavedReport && (
+        <section className="no-print bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-2 text-xs font-semibold text-blue-900 dark:text-blue-200">
+              <Archive className="w-4 h-4 shrink-0" />
+              <span>
+                {lang === 'en'
+                  ? `Viewing Saved Report: ${openedSavedReport.refNo}`
+                  : `সংরক্ষিত রিপোর্ট খোলা আছে: ${openedSavedReport.refNo}`}
+              </span>
+            </div>
+            <p className="text-[11px] text-blue-700 dark:text-blue-300">
+              {lang === 'en'
+                ? 'You can edit party info or test values below and reprint, download PDF, share, or save changes.'
+                : 'নিচ থেকে পার্টির তথ্য বা পরীক্ষার মান পরিবর্তন করে পুনরায় প্রিন্ট, PDF ডাউনলোড, শেয়ার অথবা সেভ করতে পারবেন।'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenReportsArchive && (
+              <button
+                type="button"
+                onClick={onOpenReportsArchive}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-900 text-blue-800 dark:text-blue-200 hover:bg-blue-100/60 dark:hover:bg-slate-800 transition-colors"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>{lang === 'en' ? 'All Saved Reports' : 'সব সংরক্ষিত রিপোর্ট'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleExitOpenedReport}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>{lang === 'en' ? 'Exit / New MTC' : 'বন্ধ করে নতুন MTC'}</span>
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Builder Configuration & Dual Mode Input */}
       <section className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
@@ -1276,6 +1649,16 @@ export function CertificateView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onOpenReportsArchive && (
+              <button
+                type="button"
+                onClick={onOpenReportsArchive}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>{t(lang, 'navReports')}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onGoToSearch}
@@ -1953,9 +2336,72 @@ export function CertificateView({
                   : 'পেইজ'}
                 )
               </span>
+              {lastSavedRef && lastSavedRef === (meta.ref || autoRefNo).trim() && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-700">
+                  <Check className="w-3 h-3" />
+                  <span>{lang === 'en' ? 'Saved to Archive' : 'আর্কাইভে সেভ হয়েছে'}</span>
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEditPreviewMode((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                  editPreviewMode
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-blue-300 bg-blue-50/70 text-blue-700 hover:bg-blue-100/70'
+                }`}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>
+                  {editPreviewMode
+                    ? lang === 'en'
+                      ? 'Done Editing'
+                      : 'এডিট শেষ করুন'
+                    : lang === 'en'
+                    ? 'Edit Values'
+                    : 'মান এডিট করুন'}
+                </span>
+                {overrideEditCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                      editPreviewMode ? 'bg-white text-blue-700' : 'bg-blue-600 text-white'
+                    }`}
+                  >
+                    {overrideEditCount}
+                  </span>
+                )}
+              </button>
+
+              {overrideEditCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleResetOverrides}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium rounded-lg border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 transition-colors whitespace-nowrap"
+                  title={lang === 'en' ? 'Reset manual value edits' : 'ম্যানুয়াল পরিবর্তন রিসেট করুন'}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{lang === 'en' ? 'Reset Edits' : 'রিসেট'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={archiveSaving}
+                onClick={() => void persistArchiveReportSnapshot()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 text-slate-800 hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap"
+                title={lang === 'en' ? 'Save report to archive & cloud' : 'রিপোর্ট আর্কাইভ ও ক্লাউডে সেভ করুন'}
+              >
+                {archiveSaving ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>{lang === 'en' ? 'Save' : 'সেভ'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setCompactMode((prev) => !prev)}
@@ -2059,6 +2505,23 @@ export function CertificateView({
             </div>
           </div>
 
+          {editPreviewMode && (
+            <div className="no-print rounded-lg border border-blue-200 bg-blue-50/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-950">
+              <span>
+                {lang === 'en'
+                  ? 'Edit Mode Active: Adjust Actual Mass, YS, TS, Agt, A, or Chemical values (C, Si, Mn, P, S, CE) directly in the table below. Actual Dia, Loads, and TS/YS Ratio recalculate automatically and apply to PDF, Excel, Print, and Saved Archive.'
+                  : 'এডিট মোড চালু: নিচের টেবিল থেকে সরাসরি Actual Mass, YS, TS, Agt, A এবং Chemical মান (C, Si, Mn, P, S, CE) পরিবর্তন করুন। Actual Dia, Load ও Ratio অটো হিসাব হয়ে PDF, Print ও আর্কাইভে সেভ হবে।'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditPreviewMode(false)}
+                className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-semibold whitespace-nowrap"
+              >
+                {lang === 'en' ? 'Finish Editing' : 'এডিট সম্পন্ন'}
+              </button>
+            </div>
+          )}
+
           {shareFallback && (
             <div className="no-print rounded-lg border border-teal-200 bg-teal-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-teal-950">
               <div className="space-y-0.5 min-w-0 flex-1">
@@ -2157,7 +2620,7 @@ export function CertificateView({
                 return groups.flatMap((group) =>
                   group.samples.map((s, idx) => {
                     excelSl++;
-                    const derived = computeSampleDerived(s, calcConfig);
+                    const derived = computeSampleDerived(s, effectiveCalcConfig);
                     const ratio = s.ys > 0 ? (s.ts / s.ys).toFixed(2) : '—';
                     return (
                       <tr key={`xl-${group.heat}-${s.dia ?? 'na'}-${idx}`}>
@@ -2389,6 +2852,7 @@ export function CertificateView({
                       </thead>
                       <tbody>
                         {chunk.groups.map((group, gIdx) => {
+                          const globalGroupIdx = groups.indexOf(group);
                           const rowSpan = group.samples.length;
                           const agtFirst =
                             group.samples.find((s) => s.agt != null)?.agt ?? null;
@@ -2397,7 +2861,7 @@ export function CertificateView({
 
                           return group.samples.map((s, idx) => {
                             pageSl++;
-                            const derived = computeSampleDerived(s, calcConfig);
+                            const derived = computeSampleDerived(s, effectiveCalcConfig);
                             const ratio = s.ys > 0 ? (s.ts / s.ys).toFixed(2) : '—';
                             const cellPad = compactMode ? 'px-1 py-0.5' : 'px-1 py-1';
 
@@ -2436,24 +2900,69 @@ export function CertificateView({
                                   {formatValue(derived.actualDia, 2)}
                                 </td>
                                 <td className={`border border-slate-500 ${cellPad}`}>
-                                  {formatValue(s.mass, 3)}
+                                  {editPreviewMode && globalGroupIdx >= 0 ? (
+                                    <EditableCellInput
+                                      value={s.mass}
+                                      decimals={3}
+                                      step="0.001"
+                                      widthClass="w-16"
+                                      ariaLabel={`Actual mass ${group.heat} row ${idx + 1}`}
+                                      onCommit={(next) =>
+                                        handleUpdateSampleOverride(globalGroupIdx, idx, {
+                                          mass: next,
+                                        })
+                                      }
+                                    />
+                                  ) : (
+                                    formatValue(s.mass, 3)
+                                  )}
                                 </td>
                                 <td className={`border border-slate-500 ${cellPad}`}>
                                   {formatValue(derived.yieldLoad, 0)}
                                 </td>
                                 <td className={`border border-slate-500 ${cellPad}`}>
-                                  {s.ys || '—'}
+                                  {editPreviewMode && globalGroupIdx >= 0 ? (
+                                    <EditableCellInput
+                                      value={s.ys > 0 ? s.ys : null}
+                                      decimals={0}
+                                      step="1"
+                                      widthClass="w-14"
+                                      ariaLabel={`YS ${group.heat} row ${idx + 1}`}
+                                      onCommit={(next) =>
+                                        handleUpdateSampleOverride(globalGroupIdx, idx, {
+                                          ys: next != null ? Math.round(next) : 0,
+                                        })
+                                      }
+                                    />
+                                  ) : (
+                                    s.ys || '—'
+                                  )}
                                 </td>
                                 <td className={`border border-slate-500 ${cellPad}`}>
                                   {formatValue(derived.tensileLoad, 0)}
                                 </td>
                                 <td className={`border border-slate-500 ${cellPad}`}>
-                                  {s.ts || '—'}
+                                  {editPreviewMode && globalGroupIdx >= 0 ? (
+                                    <EditableCellInput
+                                      value={s.ts > 0 ? s.ts : null}
+                                      decimals={0}
+                                      step="1"
+                                      widthClass="w-14"
+                                      ariaLabel={`TS ${group.heat} row ${idx + 1}`}
+                                      onCommit={(next) =>
+                                        handleUpdateSampleOverride(globalGroupIdx, idx, {
+                                          ts: next != null ? Math.round(next) : 0,
+                                        })
+                                      }
+                                    />
+                                  ) : (
+                                    s.ts || '—'
+                                  )}
                                 </td>
                                 <td className={`border border-slate-500 ${cellPad}`}>
                                   {ratio}
                                 </td>
-                                {group.mergeAgt ? (
+                                {group.mergeAgt && !editPreviewMode ? (
                                   idx === 0 && (
                                     <td
                                       rowSpan={rowSpan}
@@ -2464,10 +2973,25 @@ export function CertificateView({
                                   )
                                 ) : (
                                   <td className={`border border-slate-500 ${cellPad}`}>
-                                    {formatValue(s.agt, 1)}
+                                    {editPreviewMode && globalGroupIdx >= 0 ? (
+                                      <EditableCellInput
+                                        value={s.agt}
+                                        decimals={1}
+                                        step="0.1"
+                                        widthClass="w-12"
+                                        ariaLabel={`Agt ${group.heat} row ${idx + 1}`}
+                                        onCommit={(next) =>
+                                          handleUpdateSampleOverride(globalGroupIdx, idx, {
+                                            agt: next,
+                                          })
+                                        }
+                                      />
+                                    ) : (
+                                      formatValue(s.agt, 1)
+                                    )}
                                   </td>
                                 )}
-                                {group.mergeA ? (
+                                {group.mergeA && !editPreviewMode ? (
                                   idx === 0 && (
                                     <td
                                       rowSpan={rowSpan}
@@ -2478,7 +3002,22 @@ export function CertificateView({
                                   )
                                 ) : (
                                   <td className={`border border-slate-500 ${cellPad}`}>
-                                    {formatValue(s.a, 1)}
+                                    {editPreviewMode && globalGroupIdx >= 0 ? (
+                                      <EditableCellInput
+                                        value={s.a}
+                                        decimals={1}
+                                        step="0.1"
+                                        widthClass="w-12"
+                                        ariaLabel={`A ${group.heat} row ${idx + 1}`}
+                                        onCommit={(next) =>
+                                          handleUpdateSampleOverride(globalGroupIdx, idx, {
+                                            a: next,
+                                          })
+                                        }
+                                      />
+                                    ) : (
+                                      formatValue(s.a, 1)
+                                    )}
                                   </td>
                                 )}
                                 <td className={`border border-slate-500 ${cellPad}`}>
@@ -2494,7 +3033,20 @@ export function CertificateView({
                                       rowSpan={rowSpan}
                                       className={`border border-slate-500 ${cellPad}`}
                                     >
-                                      {formatValue(group.ch[k], 3)}
+                                      {editPreviewMode && globalGroupIdx >= 0 ? (
+                                        <EditableCellInput
+                                          value={group.ch[k]}
+                                          decimals={3}
+                                          step="0.001"
+                                          widthClass="w-14"
+                                          ariaLabel={`${k.toUpperCase()} ${group.heat}`}
+                                          onCommit={(next) =>
+                                            handleUpdateChemOverride(globalGroupIdx, k, next)
+                                          }
+                                        />
+                                      ) : (
+                                        formatValue(group.ch[k], 3)
+                                      )}
                                     </td>
                                   ))}
                                 {idx === 0 && (
