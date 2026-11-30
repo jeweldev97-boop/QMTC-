@@ -14,13 +14,14 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useAuth } from './contexts/AuthContext';
 import { DEFAULT_CALC_CONFIG, buildHeatsFromDays } from './data/standards';
-import { createSampleDayEntries } from './lib/excel';
+import { DEMO_SAMPLE_DATES, stripDemoSampleRows } from './lib/excel';
 import {
   deleteCloudPlantDays,
   deleteCloudPlantResults,
   deleteCloudSavedReport,
   fetchAllCloudSavedReports,
   fetchPlantDaysFromCloud,
+  purgeDemoSampleDataFromCloud,
   purgeExpiredCloudReports,
   saveCloudBranding,
   saveCloudPlantRefCounters,
@@ -440,6 +441,56 @@ export default function App() {
   );
 
   const reloadAllFromStorage = useCallback(async () => {
+    if (localStorage.getItem('mtc_demo_purged_local_v1') !== '1') {
+      try {
+        for (const plant of ['plant1', 'plant2'] as const) {
+          const existingDays = await loadAllDays(plant);
+          const datesToDelete: string[] = [];
+          const datesToUpdate: Array<{ d: string; rows: RawDayRow[] }> = [];
+          const removedHeatCandidates = new Set<string>();
+
+          for (const d of DEMO_SAMPLE_DATES) {
+            const rows = existingDays.get(d);
+            if (!rows) continue;
+            const { cleaned, removedCount, removedHeats } = stripDemoSampleRows(d, rows);
+            if (removedCount === 0) continue;
+            for (const h of removedHeats) removedHeatCandidates.add(h);
+            if (cleaned.length === 0) {
+              datesToDelete.push(d);
+              existingDays.delete(d);
+            } else {
+              datesToUpdate.push({ d, rows: cleaned });
+              existingDays.set(d, cleaned);
+            }
+          }
+
+          if (datesToDelete.length > 0) {
+            await deleteDaysBatch(datesToDelete, plant);
+          }
+          if (datesToUpdate.length > 0) {
+            await saveDaysBatch(datesToUpdate, plant);
+          }
+          if (removedHeatCandidates.size > 0) {
+            const survivingHeats = new Set<string>();
+            existingDays.forEach((rows) => {
+              for (const r of rows) {
+                if (r[0]) survivingHeats.add(r[0]);
+              }
+            });
+            const goneDemoHeats = [...removedHeatCandidates].filter(
+              (h) => !survivingHeats.has(h)
+            );
+            if (goneDemoHeats.length > 0) {
+              await deleteResultsBatch(goneDemoHeats, plant);
+            }
+          }
+        }
+        localStorage.setItem('mtc_demo_purged_local_v1', '1');
+      } catch (err) {
+        console.error('Local demo cleanup warning:', err);
+      }
+    }
+
     const [plantsCfg, cfg, aiEnabled, branding, lockCfg, parties, repDays] = await Promise.all([
       loadPlantsConfig(),
       loadCalcConfig(),
@@ -721,12 +772,32 @@ export default function App() {
         effectiveSinceMs,
         (entries, maxUpdatedAtMs) => {
           if (!active || subscribedPlant !== effectivePlantRef.current) return;
-          if (entries.length > 0) {
-            void saveDaysBatch(entries, subscribedPlant);
+          const sanitizedEntries: Array<{ d: string; rows: RawDayRow[] }> = [];
+          const removedEmptyDates: string[] = [];
+
+          for (const entry of entries) {
+            const { cleaned, removedCount } = stripDemoSampleRows(entry.d, entry.rows);
+            if (cleaned.length > 0) {
+              sanitizedEntries.push({ d: entry.d, rows: cleaned });
+            } else if (removedCount > 0) {
+              removedEmptyDates.push(entry.d);
+            }
+          }
+
+          if (sanitizedEntries.length > 0) {
+            void saveDaysBatch(sanitizedEntries, subscribedPlant);
+          }
+          if (removedEmptyDates.length > 0) {
+            void deleteDaysBatch(removedEmptyDates, subscribedPlant);
+          }
+          if (sanitizedEntries.length > 0 || removedEmptyDates.length > 0) {
             setDaysMap((prev) => {
               const next = new Map(prev);
-              for (const entry of entries) {
+              for (const entry of sanitizedEntries) {
                 next.set(entry.d, entry.rows);
+              }
+              for (const d of removedEmptyDates) {
+                next.delete(d);
               }
               return next;
             });
@@ -752,7 +823,10 @@ export default function App() {
             const missingEntries: Array<{ d: string; rows: RawDayRow[] }> = [];
             for (const [d, rows] of localDays.entries()) {
               if (!cloudDates.has(d)) {
-                missingEntries.push({ d, rows });
+                const { cleaned } = stripDemoSampleRows(d, rows);
+                if (cleaned.length > 0) {
+                  missingEntries.push({ d, rows: cleaned });
+                }
               }
             }
             if (missingEntries.length > 0) {
@@ -917,6 +991,85 @@ export default function App() {
       }
     })();
   }, [loading, authStatus, isAdmin, effectivePlant, reportRetentionDays]);
+
+  // 4F. One-time Admin Cloud Purge of Demo Sample Data (both Plant-1 & Plant-2)
+  useEffect(() => {
+    if (loading || authStatus !== 'authorized' || !isAdmin) return;
+    if (localStorage.getItem('mtc_demo_purged_cloud_v1') === '1') return;
+
+    let active = true;
+    void (async () => {
+      try {
+        for (const plant of ['plant1', 'plant2'] as const) {
+          const res = await purgeDemoSampleDataFromCloud(
+            plant,
+            userEmailRef.current || 'admin'
+          );
+          if (!active) return;
+
+          if (res.removedDates.length > 0) {
+            await deleteDaysBatch(res.removedDates, plant);
+          }
+          if (res.modifiedDates.length > 0) {
+            await saveDaysBatch(res.modifiedDates, plant);
+          }
+
+          if (res.removedHeats.length > 0) {
+            const plantDays = await loadAllDays(plant);
+            const survivingHeats = new Set<string>();
+            plantDays.forEach((rows) => {
+              for (const r of rows) {
+                if (r[0]) survivingHeats.add(r[0]);
+              }
+            });
+            const goneDemoHeats = res.removedHeats.filter((h) => !survivingHeats.has(h));
+            if (goneDemoHeats.length > 0) {
+              await Promise.all([
+                deleteResultsBatch(goneDemoHeats, plant),
+                deleteCloudPlantResults(plant, goneDemoHeats),
+              ]);
+              if (plant === effectivePlantRef.current) {
+                setResultsMap((prev) => {
+                  const next = new Map(prev);
+                  for (const h of goneDemoHeats) next.delete(h);
+                  return next;
+                });
+                setSelectedHeats((prev) => {
+                  const next = new Set(prev);
+                  for (const h of goneDemoHeats) next.delete(h);
+                  return next;
+                });
+                setSelectedHeatDias((prev) => {
+                  const next = new Map(prev);
+                  for (const h of goneDemoHeats) next.delete(h);
+                  return next;
+                });
+              }
+            }
+          }
+
+          if (
+            plant === effectivePlantRef.current &&
+            (res.removedDates.length > 0 || res.modifiedDates.length > 0)
+          ) {
+            setDaysMap((prev) => {
+              const next = new Map(prev);
+              for (const d of res.removedDates) next.delete(d);
+              for (const entry of res.modifiedDates) next.set(entry.d, entry.rows);
+              return next;
+            });
+          }
+        }
+        localStorage.setItem('mtc_demo_purged_cloud_v1', '1');
+      } catch (err) {
+        console.error('Cloud demo purge error:', err);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [loading, authStatus, isAdmin]);
 
   const { heats, diameters, latestDate } = useMemo(
     () => buildHeatsFromDays(daysMap),
@@ -1118,26 +1271,6 @@ export default function App() {
     },
     [authStatus, effectivePlant]
   );
-
-  const handleLoadSampleData = useCallback(async () => {
-    const sampleEntries = createSampleDayEntries();
-    await saveDaysBatch(sampleEntries, effectivePlant);
-    setDaysMap((prev) => {
-      const next = new Map(prev);
-      for (const entry of sampleEntries) {
-        next.set(entry.d, entry.rows);
-      }
-      return next;
-    });
-    if (authStatus === 'authorized') {
-      void uploadPlantDaysToCloud(
-        effectivePlant,
-        sampleEntries,
-        userEmailRef.current || 'qc-user'
-      ).catch(() => {});
-    }
-    navigate('search');
-  }, [authStatus, effectivePlant, navigate]);
 
   const handlePurgeBeforeDate = useCallback(
     async (cutoffDate: string, keysToDelete: string[], goneHeats: string[]) => {
@@ -1696,7 +1829,6 @@ export default function App() {
               plantRefTag={plantRefTag}
               activePlantLabel={activePlantLabel}
               onNavigate={navigate}
-              onLoadSampleData={handleLoadSampleData}
               loading={loading}
             />
           )}
@@ -1716,7 +1848,6 @@ export default function App() {
               onSaveManualResult={handleSaveManualResult}
               onGoToData={() => navigate('data')}
               onGoToReport={() => navigate('report')}
-              onLoadSampleData={handleLoadSampleData}
               loading={loading}
             />
           )}
@@ -1789,7 +1920,6 @@ export default function App() {
               latestDate={latestDate}
               retentionCutoff={retentionCutoff}
               onSyncPlan={handleSyncPlan}
-              onLoadSampleData={handleLoadSampleData}
               onNavigate={navigate}
             />
           )}

@@ -51,9 +51,8 @@ export const TRANSLATIONS = {
     noMatchingHeats: 'No heats matched your current filters.',
     emptyTitle: 'No laboratory data loaded yet',
     emptyDesc:
-      'Upload your MTC_Common_file (.xlsx / .xlsm) to inspect heats, or load sample laboratory records to preview the system immediately.',
+      'Upload your MTC_Common_file (.xlsx / .xlsm) to inspect heats and generate certificates, or create a manual certificate directly.',
     uploadExcelBtn: 'Upload Excel File',
-    loadSampleBtn: 'Load Sample Data',
     quickManualBtn: 'Create Manual Certificate',
     heatDetailsTitle: 'Heat Details',
     verifiedAgainst: 'Verified against BDS ISO 6935-2:2021 for grade',
@@ -212,9 +211,8 @@ export const TRANSLATIONS = {
     noMatchingHeats: 'আপনার ফিল্টার অনুযায়ী কোনো Heat পাওয়া যায়নি।',
     emptyTitle: 'এখনো কোনো ল্যাব ডেটা লোড করা হয়নি',
     emptyDesc:
-      'শুরু করতে আপনার MTC_Common_file (.xlsx / .xlsm) ফাইল আপলোড করুন অথবা নমুনা ডেটা লোড করে দেখুন।',
+      'শুরু করতে আপনার MTC_Common_file (.xlsx / .xlsm) ফাইল আপলোড করুন অথবা সরাসরি ম্যানুয়াল সার্টিফিকেট তৈরি করুন।',
     uploadExcelBtn: 'Excel ফাইল আপলোড করুন',
-    loadSampleBtn: 'নমুনা ডেটা লোড করুন',
     quickManualBtn: 'সরাসরি ম্যানুয়াল রিপোর্ট তৈরি',
     heatDetailsTitle: 'Heat বিস্তারিত',
     verifiedAgainst: 'BDS ISO 6935-2:2021 মানদণ্ড অনুযায়ী যাচাই',

@@ -869,32 +869,64 @@ export function downloadSampleExcelTemplate(): void {
   );
 }
 
-export function createSampleDayEntries(): Array<{ d: string; rows: RawDayRow[] }> {
-  return [
-    {
-      d: '2025-12-29',
-      rows: [
-        ['CN-431', 20, 2.422, 457, 640, 8.6, 24.4, 0.29, 0.22, 0.89, 0.022, 0.019, 0.49],
-        ['CN-431', 20, 2.425, 460, 641, 8.6, 24.4, null, null, null, null, null, null],
-        ['CN-431', 20, 2.434, 452, 639, 8.6, 24.4, null, null, null, null, null, null],
-      ],
-    },
-    {
-      d: '2025-07-19',
-      rows: [
-        ['CM-57', 25, 3.784, 460, 641, 10.1, 24.4, 0.29, 0.24, 0.92, 0.025, 0.028, 0.50],
-        ['CM-57', 25, 3.793, 492, 660, 10.1, 24.4, null, null, null, null, null, null],
-        ['CM-57', 25, 3.797, 482, 658, 10.1, 24.4, null, null, null, null, null, null],
-        ['CM-52', 25, 3.804, 462, 648, 10.5, 23.3, 0.27, 0.24, 0.90, 0.027, 0.027, 0.48],
-      ],
-    },
-    {
-      d: '2025-07-15',
-      rows: [
-        ['CM-07', 32, 6.269, 465, 670, 9.1, 24.3, 0.30, 0.22, 0.93, 0.023, 0.018, 0.49],
-        ['CL-961', 32, 6.315, 490, 701, 9.7, 22.3, 0.30, 0.29, 0.94, 0.021, 0.025, 0.52],
-        ['CX-104', 16, 1.572, 540, 652, null, null, 0.22, 0.39, 1.25, 0.031, 0.024, 0.45],
-      ],
-    },
-  ];
+const DEMO_SAMPLE_ENTRIES: Array<{ d: string; rows: RawDayRow[] }> = [
+  {
+    d: '2025-12-29',
+    rows: [
+      ['CN-431', 20, 2.422, 457, 640, 8.6, 24.4, 0.29, 0.22, 0.89, 0.022, 0.019, 0.49],
+      ['CN-431', 20, 2.425, 460, 641, 8.6, 24.4, null, null, null, null, null, null],
+      ['CN-431', 20, 2.434, 452, 639, 8.6, 24.4, null, null, null, null, null, null],
+    ],
+  },
+  {
+    d: '2025-07-19',
+    rows: [
+      ['CM-57', 25, 3.784, 460, 641, 10.1, 24.4, 0.29, 0.24, 0.92, 0.025, 0.028, 0.50],
+      ['CM-57', 25, 3.793, 492, 660, 10.1, 24.4, null, null, null, null, null, null],
+      ['CM-57', 25, 3.797, 482, 658, 10.1, 24.4, null, null, null, null, null, null],
+      ['CM-52', 25, 3.804, 462, 648, 10.5, 23.3, 0.27, 0.24, 0.90, 0.027, 0.027, 0.48],
+    ],
+  },
+  {
+    d: '2025-07-15',
+    rows: [
+      ['CM-07', 32, 6.269, 465, 670, 9.1, 24.3, 0.30, 0.22, 0.93, 0.023, 0.018, 0.49],
+      ['CL-961', 32, 6.315, 490, 701, 9.7, 22.3, 0.30, 0.29, 0.94, 0.021, 0.025, 0.52],
+      ['CX-104', 16, 1.572, 540, 652, null, null, 0.22, 0.39, 1.25, 0.031, 0.024, 0.45],
+    ],
+  },
+];
+
+export const DEMO_SAMPLE_DATES: string[] = DEMO_SAMPLE_ENTRIES.map((e) => e.d);
+
+export function stripDemoSampleRows(
+  date: string,
+  rows: RawDayRow[]
+): { cleaned: RawDayRow[]; removedCount: number; removedHeats: string[] } {
+  const demoEntry = DEMO_SAMPLE_ENTRIES.find((e) => e.d === date);
+  if (!demoEntry || rows.length === 0) {
+    return { cleaned: rows, removedCount: 0, removedHeats: [] };
+  }
+
+  const removedHeatSet = new Set<string>();
+  const cleaned = rows.filter((row) => {
+    const isDemo = demoEntry.rows.some(
+      (dRow) =>
+        row[0] === dRow[0] &&
+        row[1] === dRow[1] &&
+        row[2] === dRow[2] &&
+        row[3] === dRow[3] &&
+        row[4] === dRow[4]
+    );
+    if (isDemo && row[0]) {
+      removedHeatSet.add(row[0]);
+    }
+    return !isDemo;
+  });
+
+  return {
+    cleaned,
+    removedCount: rows.length - cleaned.length,
+    removedHeats: [...removedHeatSet],
+  };
 }

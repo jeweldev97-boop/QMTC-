@@ -48,7 +48,6 @@ interface HomeViewProps {
   plantRefTag?: string;
   activePlantLabel?: string;
   onNavigate: (page: NavPage) => void;
-  onLoadSampleData: () => Promise<void>;
   loading: boolean;
 }
 
@@ -69,7 +68,6 @@ export function HomeView({
   plantRefTag,
   activePlantLabel,
   onNavigate,
-  onLoadSampleData,
   loading,
 }: HomeViewProps) {
   const heroHeading =
@@ -369,8 +367,8 @@ export function HomeView({
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {lang === 'en'
-                ? 'Upload your MTC_Common_file Excel workbook once, restore a saved JSON backup, load sample lab records, or build a certificate directly using manual entry.'
-                : 'একবার আপনার MTC_Common_file Excel ফাইল আপলোড করুন, পুরনো JSON ব্যাকআপ ইমপোর্ট করুন, নমুনা ডেটা লোড করুন অথবা সরাসরি ম্যানুয়াল এন্ট্রি দিয়ে সার্টিফিকেট তৈরি করুন।'}
+                ? 'Upload your MTC_Common_file Excel workbook once, restore a saved JSON backup, or build a certificate directly using manual entry.'
+                : 'একবার আপনার MTC_Common_file Excel ফাইল আপলোড করুন, পুরনো JSON ব্যাকআপ ইমপোর্ট করুন অথবা সরাসরি ম্যানুয়াল এন্ট্রি দিয়ে সার্টিফিকেট তৈরি করুন।'}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-3">
@@ -380,13 +378,6 @@ export function HomeView({
               className="px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors"
             >
               {lang === 'en' ? 'Upload Excel / Restore Backup' : 'Excel আপলোড / ব্যাকআপ'}
-            </button>
-            <button
-              type="button"
-              onClick={onLoadSampleData}
-              className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-            >
-              {lang === 'en' ? 'Load Sample Data' : 'নমুনা ডেটা লোড করুন'}
             </button>
             <button
               type="button"

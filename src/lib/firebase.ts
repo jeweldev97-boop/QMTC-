@@ -30,6 +30,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { DEFAULT_AGT_GRADE_RANGES, DEFAULT_CALC_CONFIG } from '../data/standards';
+import { DEMO_SAMPLE_DATES, stripDemoSampleRows } from './excel';
 import { deriveShortCode } from './refNumber';
 import {
   DEFAULT_ADMIN_LOCK,
@@ -1019,6 +1020,43 @@ export async function deleteCloudPlantDays(
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export async function purgeDemoSampleDataFromCloud(
+  plant: PlantId,
+  updatedBy: string
+): Promise<{ removedDates: string[]; modifiedDates: Array<{ d: string; rows: RawDayRow[] }>; removedHeats: string[] }> {
+  const removedDates: string[] = [];
+  const modifiedDates: Array<{ d: string; rows: RawDayRow[] }> = [];
+  const removedHeatSet = new Set<string>();
+
+  for (const dateStr of DEMO_SAMPLE_DATES) {
+    const path = `plants/${plant}/days/${dateStr}`;
+    try {
+      const snap = await getDoc(doc(db, 'plants', plant, 'days', dateStr));
+      if (!snap.exists()) continue;
+      const parsed = parsePlantDaySnapshotDoc(snap.data() as Record<string, unknown>, snap.id);
+      if (!parsed) continue;
+      const { cleaned, removedCount, removedHeats } = stripDemoSampleRows(dateStr, parsed.rows);
+      if (removedCount === 0) continue;
+      for (const h of removedHeats) removedHeatSet.add(h);
+      if (cleaned.length === 0) {
+        await deleteDoc(doc(db, 'plants', plant, 'days', dateStr));
+        removedDates.push(dateStr);
+      } else {
+        await uploadPlantDaysToCloud(plant, [{ d: dateStr, rows: cleaned }], updatedBy);
+        modifiedDates.push({ d: dateStr, rows: cleaned });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+
+  return {
+    removedDates,
+    modifiedDates,
+    removedHeats: [...removedHeatSet],
+  };
 }
 
 function sanitizeManualResultForCloud(docData: ManualResult): {

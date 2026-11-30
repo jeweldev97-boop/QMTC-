@@ -30,7 +30,6 @@ interface DataManagementViewProps {
   latestDate: string | null;
   retentionCutoff: string;
   onSyncPlan: (plan: UploadPlan) => Promise<void>;
-  onLoadSampleData: () => Promise<void>;
   onNavigate: (page: NavPage) => void;
 }
 
@@ -42,7 +41,6 @@ export function DataManagementView({
   latestDate,
   retentionCutoff,
   onSyncPlan,
-  onLoadSampleData,
   onNavigate,
 }: DataManagementViewProps) {
   const [plan, setPlan] = useState<UploadPlan | null>(null);
@@ -150,13 +148,6 @@ export function DataManagementView({
             >
               <Download className="w-3.5 h-3.5" />
               <span>{t(lang, 'sampleTemplateBtn')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onLoadSampleData}
-              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-            >
-              {t(lang, 'loadSampleBtn')}
             </button>
           </div>
         </div>

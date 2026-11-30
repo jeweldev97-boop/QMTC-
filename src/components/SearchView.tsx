@@ -48,7 +48,6 @@ interface SearchViewProps {
   onSaveManualResult: (doc: ManualResult, note: string) => Promise<void>;
   onGoToData: () => void;
   onGoToReport: () => void;
-  onLoadSampleData: () => Promise<void>;
   loading: boolean;
 }
 
@@ -84,7 +83,6 @@ export function SearchView({
   onSaveManualResult,
   onGoToData,
   onGoToReport,
-  onLoadSampleData,
   loading,
 }: SearchViewProps) {
   const [query, setQuery] = useState('');
@@ -266,13 +264,6 @@ export function SearchView({
             className="px-4 py-2.5 text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
           >
             {t(lang, 'quickManualBtn')}
-          </button>
-          <button
-            type="button"
-            onClick={onLoadSampleData}
-            className="px-4 py-2.5 text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-          >
-            {t(lang, 'loadSampleBtn')}
           </button>
         </div>
       </div>
