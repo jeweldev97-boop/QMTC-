@@ -358,7 +358,7 @@ export function CertificateView({
   const [previewGenerated, setPreviewGenerated] = useState(false);
   const [notice, setNotice] = useState('');
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
-  const [rowsPerPage, setRowsPerPage] = useState<number>(9);
+  const [rowsPerPage, setRowsPerPage] = useState<number>(18);
   const [compactMode, setCompactMode] = useState<boolean>(false);
   const [pdfDownloading, setPdfDownloading] = useState<boolean>(false);
   const [pdfSharing, setPdfSharing] = useState<boolean>(false);
@@ -496,7 +496,7 @@ export function CertificateView({
     setRefManualOverride(true);
     setLockedRef(null);
     setMeta({ ...openedSavedReport.meta, ref: openedSavedReport.refNo });
-    setRowsPerPage(openedSavedReport.rowsPerPage || 9);
+    setRowsPerPage(openedSavedReport.rowsPerPage || 18);
     setCompactMode(Boolean(openedSavedReport.compactMode));
     setGroupOverrides({});
     setEditPreviewMode(false);
@@ -688,6 +688,8 @@ export function CertificateView({
     setEditPreviewMode(false);
     setRefManualOverride(false);
     setLockedRef(null);
+    setRowsPerPage(18);
+    setCompactMode(false);
     setLastSavedRef('');
     setPreviewGenerated(false);
     onClearOpenedReport();
@@ -995,7 +997,7 @@ export function CertificateView({
       rightSignatory: rightSigWithoutImg,
       calcConfig: effectiveCalcConfig,
       compactMode,
-      rowsPerPage: Math.min(50, Math.max(1, Math.round(rowsPerPage || 9))),
+      rowsPerPage: Math.min(50, Math.max(1, Math.round(rowsPerPage || 18))),
       createdBy:
         openedSavedReport?.createdBy ||
         auth.currentUser?.email ||
@@ -2443,16 +2445,19 @@ export function CertificateView({
                   value={rowsPerPage}
                   onChange={(e) => setRowsPerPage(Number(e.target.value))}
                   className="px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-300 bg-white text-slate-800"
-                  aria-label="Rows per page"
+                  aria-label="Heats per page"
                 >
-                  <option value={9}>
-                    {lang === 'en' ? '9 rows / page (~3 Heats)' : 'প্রতি পেইজে ৯ সারি (~৩ Heat)'}
-                  </option>
-                  <option value={12}>
-                    {lang === 'en' ? '12 rows / page (~4 Heats)' : 'প্রতি পেইজে ১২ সারি (~৪ Heat)'}
+                  <option value={18}>
+                    {lang === 'en' ? '6 Heats / page (Default)' : 'প্রতি পেইজে ৬টি Heat (ডিফল্ট)'}
                   </option>
                   <option value={15}>
-                    {lang === 'en' ? '15 rows / page (~5 Heats)' : 'প্রতি পেইজে ১৫ সারি (~৫ Heat)'}
+                    {lang === 'en' ? '5 Heats / page' : 'প্রতি পেইজে ৫টি Heat'}
+                  </option>
+                  <option value={12}>
+                    {lang === 'en' ? '4 Heats / page' : 'প্রতি পেইজে ৪টি Heat'}
+                  </option>
+                  <option value={9}>
+                    {lang === 'en' ? '3 Heats / page' : 'প্রতি পেইজে ৩টি Heat'}
                   </option>
                 </select>
               )}
@@ -2680,15 +2685,13 @@ export function CertificateView({
           <div className="space-y-8 print:space-y-0">
             {pageChunks.map((chunk, pageIndex) => {
               const totalPages = pageChunks.length;
-              const isLastPage = pageIndex === totalPages - 1;
+              const denseLayout = compactMode || rowsPerPage >= 15;
               let pageSl = chunk.startSl;
 
               return (
                 <div
                   key={`page-${pageIndex}`}
-                  className={`cert-page space-y-2 text-slate-900 leading-snug ${
-                    compactMode ? 'text-[10px]' : 'text-[11px]'
-                  } ${
+                  className={`cert-page ${denseLayout ? 'space-y-1.5 text-[10px]' : 'space-y-2 text-[11px]'} text-slate-900 leading-snug print:space-y-1 print:text-[9.5px] print:leading-tight ${
                     pageIndex < totalPages - 1
                       ? 'pb-6 border-b-2 border-dashed border-slate-200 print:pb-0 print:border-b-0'
                       : ''
@@ -2697,7 +2700,7 @@ export function CertificateView({
                   {/* Header with Top-Right Logo */}
                   <div
                     className={`relative text-center pb-1 ${
-                      compactMode ? 'min-h-[44px]' : 'min-h-[56px]'
+                      denseLayout ? 'min-h-[44px]' : 'min-h-[56px]'
                     }`}
                   >
                     {letterhead.logo && (
@@ -2706,13 +2709,13 @@ export function CertificateView({
                         alt="Organization Logo"
                         referrerPolicy="no-referrer"
                         className={`sm:absolute sm:right-0 sm:top-0 mx-auto mb-2 sm:mb-0 object-contain ${
-                          compactMode ? 'max-h-11 max-w-28' : 'max-h-14 max-w-32'
+                          denseLayout ? 'max-h-11 max-w-28' : 'max-h-14 max-w-32'
                         }`}
                       />
                     )}
                     <div
                       className={`font-bold text-slate-900 ${
-                        compactMode ? 'text-sm' : 'text-base'
+                        denseLayout ? 'text-sm' : 'text-base'
                       }`}
                     >
                       {letterhead.name}
@@ -2734,7 +2737,7 @@ export function CertificateView({
                   {/* Delivery & Party Metadata */}
                   <div
                     className={`flex flex-wrap justify-between gap-4 font-semibold ${
-                      compactMode ? 'text-[10px]' : 'text-[11px]'
+                      denseLayout ? 'text-[10px]' : 'text-[11px]'
                     }`}
                   >
                     <div className="space-y-0.5">
@@ -2754,7 +2757,7 @@ export function CertificateView({
 
                   <div
                     className={`flex flex-wrap justify-between gap-2 font-bold ${
-                      compactMode ? 'text-[10px]' : 'text-[11px]'
+                      denseLayout ? 'text-[10px]' : 'text-[11px]'
                     }`}
                   >
                     <span>
@@ -2770,8 +2773,8 @@ export function CertificateView({
                   <div className="overflow-x-auto">
                     <table
                       className={`w-full border-collapse font-mono-num text-center ${
-                        compactMode ? 'text-[8.5px]' : 'text-[9.5px]'
-                      }`}
+                        denseLayout ? 'text-[8.5px]' : 'text-[9.5px]'
+                      } print:text-[8px]`}
                     >
                       <thead>
                         <tr className="bg-slate-100">
@@ -2887,7 +2890,9 @@ export function CertificateView({
                             pageSl++;
                             const derived = computeSampleDerived(s, effectiveCalcConfig);
                             const ratio = s.ys > 0 ? (s.ts / s.ys).toFixed(2) : '—';
-                            const cellPad = compactMode ? 'px-1 py-0.5' : 'px-1 py-1';
+                            const cellPad = denseLayout
+                              ? 'px-1 py-0.5 print:py-[1px]'
+                              : 'px-1 py-1 print:py-0.5';
 
                             return (
                               <tr key={`${group.heat}-${gIdx}-${idx}`}>
@@ -2898,7 +2903,7 @@ export function CertificateView({
                                   <td
                                     rowSpan={rowSpan}
                                     className={`border border-slate-500 px-2 min-w-[78px] whitespace-nowrap ${
-                                      compactMode ? 'py-0.5' : 'py-1'
+                                      denseLayout ? 'py-0.5 print:py-[1px]' : 'py-1 print:py-0.5'
                                     } font-bold`}
                                   >
                                     {group.heat}
@@ -2908,7 +2913,7 @@ export function CertificateView({
                                   <td
                                     rowSpan={rowSpan}
                                     className={`border border-slate-500 px-2 min-w-[74px] whitespace-nowrap ${
-                                      compactMode ? 'py-0.5' : 'py-1'
+                                      denseLayout ? 'py-0.5 print:py-[1px]' : 'py-1 print:py-0.5'
                                     }`}
                                   >
                                     {formatDateDisplay(group.date)}
@@ -3073,7 +3078,7 @@ export function CertificateView({
                                   <td
                                     rowSpan={rowSpan}
                                     className={`border border-slate-500 px-1.5 ${
-                                      compactMode ? 'py-0.5' : 'py-1'
+                                      denseLayout ? 'py-0.5 print:py-[1px]' : 'py-1 print:py-0.5'
                                     } font-bold`}
                                   >
                                     PASS
@@ -3087,190 +3092,182 @@ export function CertificateView({
                     </table>
                   </div>
 
-                  {isLastPage ? (
-                    <>
-                      {/* Certification Box + Technical Notes + Tables 2,8,9 */}
-                      <div className="border border-slate-700 mt-2">
-                        <div
-                          className={`px-2 text-center font-bold border-b border-slate-700 ${
-                            compactMode ? 'py-1 text-[9px]' : 'py-1.5 text-[10px]'
-                          }`}
-                        >
-                          This is to certify that Tensile properties, Bending, Re-Bending
-                          Properties &amp; Chemical Composition Test Results of above mentioned
-                          Ribbed Bars conform to the requirements of BDS ISO 6935-2:2021 (Steel
-                          Grade {grade})
-                          {spec.certExtra ? ` ${spec.certExtra}` : ''}.
-                        </div>
-                        <div className="grid grid-cols-1 lg:grid-cols-12">
-                          <div
-                            className={`lg:col-span-5 space-y-1 border-b lg:border-b-0 lg:border-r border-slate-700 flex flex-col justify-between ${
-                              compactMode ? 'p-1.5 text-[8.5px]' : 'p-2 text-[9.5px]'
-                            }`}
-                          >
-                            <div className="font-bold">
-                              Strength is based on nominal cross-sectional area.
-                            </div>
-                            <div>
-                              Conversion factor : 1 N/mm² = 1 MPa = 145 psi = 10.197 kg/cm²
-                            </div>
-                            <div>CE = C + Mn/6 + (Cr+Mo+V)/5 + (Cu+Ni)/15</div>
-                            <div className="font-bold">
-                              Manufacturing Route:{' '}
-                              {letterhead.manufacturingRoute ||
-                                'QEAF → LRF → CCM → DHR / WBF → QST'}
-                            </div>
-                          </div>
-                          <div className="lg:col-span-7 overflow-x-auto">
-                            <table
-                              className={`w-full border-collapse font-mono-num text-center ${
-                                compactMode ? 'text-[7.5px]' : 'text-[8.5px]'
-                              }`}
-                            >
-                              <thead>
-                                <tr className="bg-slate-50">
-                                  <th
-                                    colSpan={11}
-                                    className="border-b border-slate-300 px-1 py-1 font-bold"
-                                  >
-                                    BDS ISO 6935-2:2021 Standard (Tables - 2,8,9: Nominal Mass
-                                    per Unit Length, Permissible Deviations &amp; Mandrel
-                                    Diameters used for Bend and Re-bend Test)
-                                  </th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                <tr>
-                                  <td className="border-b border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
-                                    Nominal Diameter, D (mm)
-                                  </td>
-                                  {BDS_ISO_TABLES_2_8_9.diameters.map((d) => (
-                                    <td
-                                      key={d}
-                                      className="border-b border-r last:border-r-0 border-slate-300 px-1 py-0.5 font-bold"
-                                    >
-                                      {d}
-                                    </td>
-                                  ))}
-                                </tr>
-                                <tr>
-                                  <td className="border-b border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
-                                    Nominal Mass per Unit Length, (kg/m)
-                                  </td>
-                                  {BDS_ISO_TABLES_2_8_9.nominalMass.map((m, i) => (
-                                    <td
-                                      key={i}
-                                      className="border-b border-r last:border-r-0 border-slate-300 px-1 py-0.5"
-                                    >
-                                      {m}
-                                    </td>
-                                  ))}
-                                </tr>
-                                <tr>
-                                  <td className="border-b border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
-                                    Permissible Deviation (%)
-                                  </td>
-                                  {BDS_ISO_TABLES_2_8_9.deviation.map((v, i) => (
-                                    <td
-                                      key={i}
-                                      className="border-b border-r last:border-r-0 border-slate-300 px-1 py-0.5"
-                                    >
-                                      {v}
-                                    </td>
-                                  ))}
-                                </tr>
-                                <tr>
-                                  <td className="border-b border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
-                                    Mandrel Diameter (mm) for Bend Test
-                                  </td>
-                                  {BDS_ISO_TABLES_2_8_9.bendMandrel.map((v, i) => (
-                                    <td
-                                      key={i}
-                                      className="border-b border-r last:border-r-0 border-slate-300 px-1 py-0.5"
-                                    >
-                                      {v}
-                                    </td>
-                                  ))}
-                                </tr>
-                                <tr>
-                                  <td className="border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
-                                    Mandrel Diameter (mm) for Re-Bend Test
-                                  </td>
-                                  {BDS_ISO_TABLES_2_8_9.rebendMandrel.map((v, i) => (
-                                    <td
-                                      key={i}
-                                      className="border-r last:border-r-0 border-slate-300 px-1 py-0.5"
-                                    >
-                                      {v}
-                                    </td>
-                                  ))}
-                                </tr>
-                              </tbody>
-                            </table>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* 3-Column Signature & Center Stamp Footer */}
+                  {/* Certification Box + Technical Notes + Tables 2,8,9 (Rendered on EVERY page) */}
+                  <div className="border border-slate-700 mt-2 print:mt-1.5">
+                    <div
+                      className={`px-2 text-center font-bold border-b border-slate-700 ${
+                        denseLayout ? 'py-1 text-[9px]' : 'py-1.5 text-[10px]'
+                      } print:py-0.5 print:text-[8.5px]`}
+                    >
+                      This is to certify that Tensile properties, Bending, Re-Bending
+                      Properties &amp; Chemical Composition Test Results of above mentioned
+                      Ribbed Bars conform to the requirements of BDS ISO 6935-2:2021 (Steel
+                      Grade {grade})
+                      {spec.certExtra ? ` ${spec.certExtra}` : ''}.
+                    </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-12 print:grid-cols-12">
                       <div
-                        className={`grid grid-cols-3 items-end gap-4 ${
-                          compactMode ? 'pt-2' : 'pt-4'
-                        }`}
+                        className={`lg:col-span-5 print:col-span-5 space-y-1 border-b lg:border-b-0 lg:border-r print:border-b-0 print:border-r border-slate-700 flex flex-col justify-between ${
+                          denseLayout ? 'p-1.5 text-[8.5px]' : 'p-2 text-[9.5px]'
+                        } print:p-1 print:text-[8px]`}
                       >
-                        <div className="text-left text-[10px] font-bold">
-                          {leftSignatory?.signature ? (
-                            <img
-                              src={leftSignatory.signature}
-                              alt={leftSignatory.name}
-                              referrerPolicy="no-referrer"
-                              className={`object-contain mb-1 ${
-                                compactMode ? 'max-h-8 max-w-28' : 'max-h-11 max-w-32'
-                              }`}
-                            />
-                          ) : (
-                            <div className={compactMode ? 'h-6' : 'h-10'} />
-                          )}
-                          <div>{leftSignatory?.title || 'Shift In-Charge, QC'}</div>
-                          <div>{leftSignatory?.company || 'GPH Ispat Ltd.'}</div>
+                        <div className="font-bold">
+                          Strength is based on nominal cross-sectional area.
                         </div>
-
-                        <div
-                          className={`text-center text-[#5B4BB7] font-bold leading-snug ${
-                            compactMode ? 'text-[10.5px]' : 'text-xs'
-                          }`}
-                        >
-                          {centerLines.map((line, i) => (
-                            <div key={i}>{line}</div>
-                          ))}
+                        <div>
+                          Conversion factor : 1 N/mm² = 1 MPa = 145 psi = 10.197 kg/cm²
                         </div>
-
-                        <div className="text-right text-[10px] font-bold">
-                          {rightSignatory.signature ? (
-                            <img
-                              src={rightSignatory.signature}
-                              alt={rightSignatory.title}
-                              referrerPolicy="no-referrer"
-                              className={`object-contain ml-auto mb-1 ${
-                                compactMode ? 'max-h-8 max-w-28' : 'max-h-11 max-w-32'
-                              }`}
-                            />
-                          ) : (
-                            <div className={compactMode ? 'h-6' : 'h-10'} />
-                          )}
-                          <div>{rightSignatory.title || 'Dy Manager, QC'}</div>
-                          <div>{rightSignatory.company || 'GPH Ispat Ltd.'}</div>
+                        <div>CE = C + Mn/6 + (Cr+Mo+V)/5 + (Cu+Ni)/15</div>
+                        <div className="font-bold">
+                          Manufacturing Route:{' '}
+                          {letterhead.manufacturingRoute ||
+                            'QEAF → LRF → CCM → DHR / WBF → QST'}
                         </div>
                       </div>
+                      <div className="lg:col-span-7 print:col-span-7 overflow-x-auto">
+                        <table
+                          className={`w-full border-collapse font-mono-num text-center ${
+                            denseLayout ? 'text-[7.5px]' : 'text-[8.5px]'
+                          } print:text-[7.2px]`}
+                        >
+                          <thead>
+                            <tr className="bg-slate-50">
+                              <th
+                                colSpan={11}
+                                className="border-b border-slate-300 px-1 py-1 print:py-0.5 font-bold"
+                              >
+                                BDS ISO 6935-2:2021 Standard (Tables - 2,8,9: Nominal Mass
+                                per Unit Length, Permissible Deviations &amp; Mandrel
+                                Diameters used for Bend and Re-bend Test)
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr>
+                              <td className="border-b border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
+                                Nominal Diameter, D (mm)
+                              </td>
+                              {BDS_ISO_TABLES_2_8_9.diameters.map((d) => (
+                                <td
+                                  key={d}
+                                  className="border-b border-r last:border-r-0 border-slate-300 px-1 py-0.5 font-bold"
+                                >
+                                  {d}
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="border-b border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
+                                Nominal Mass per Unit Length, (kg/m)
+                              </td>
+                              {BDS_ISO_TABLES_2_8_9.nominalMass.map((m, i) => (
+                                <td
+                                  key={i}
+                                  className="border-b border-r last:border-r-0 border-slate-300 px-1 py-0.5"
+                                >
+                                  {m}
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="border-b border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
+                                Permissible Deviation (%)
+                              </td>
+                              {BDS_ISO_TABLES_2_8_9.deviation.map((v, i) => (
+                                <td
+                                  key={i}
+                                  className="border-b border-r last:border-r-0 border-slate-300 px-1 py-0.5"
+                                >
+                                  {v}
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="border-b border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
+                                Mandrel Diameter (mm) for Bend Test
+                              </td>
+                              {BDS_ISO_TABLES_2_8_9.bendMandrel.map((v, i) => (
+                                <td
+                                  key={i}
+                                  className="border-b border-r last:border-r-0 border-slate-300 px-1 py-0.5"
+                                >
+                                  {v}
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="border-r border-slate-300 px-1.5 py-0.5 text-left font-semibold">
+                                Mandrel Diameter (mm) for Re-Bend Test
+                              </td>
+                              {BDS_ISO_TABLES_2_8_9.rebendMandrel.map((v, i) => (
+                                <td
+                                  key={i}
+                                  className="border-r last:border-r-0 border-slate-300 px-1 py-0.5"
+                                >
+                                  {v}
+                                </td>
+                              ))}
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
 
-                      {letterhead.footer && (
-                        <div className="text-center text-[10px] text-slate-600 pt-2 border-t border-slate-200">
-                          {letterhead.footer}
-                        </div>
+                  {/* 3-Column Signature & Center Stamp Footer (Rendered on EVERY page) */}
+                  <div
+                    className={`grid grid-cols-3 items-end gap-4 ${
+                      denseLayout ? 'pt-2' : 'pt-4'
+                    } print:pt-1.5`}
+                  >
+                    <div className="text-left text-[10px] font-bold print:text-[9px]">
+                      {leftSignatory?.signature ? (
+                        <img
+                          src={leftSignatory.signature}
+                          alt={leftSignatory.name}
+                          referrerPolicy="no-referrer"
+                          className={`object-contain mb-1 ${
+                            denseLayout ? 'max-h-8 max-w-28' : 'max-h-11 max-w-32'
+                          } print:max-h-8`}
+                        />
+                      ) : (
+                        <div className={denseLayout ? 'h-6' : 'h-10'} />
                       )}
-                    </>
-                  ) : (
-                    <div className="text-right text-[10px] font-semibold text-slate-500 pt-2">
-                      Page {pageIndex + 1} of {totalPages} — Continued on next page…
+                      <div>{leftSignatory?.title || 'Shift In-Charge, QC'}</div>
+                      <div>{leftSignatory?.company || 'GPH Ispat Ltd.'}</div>
+                    </div>
+
+                    <div
+                      className={`text-center text-[#5B4BB7] font-bold leading-snug ${
+                        denseLayout ? 'text-[10.5px]' : 'text-xs'
+                      } print:text-[9.5px]`}
+                    >
+                      {centerLines.map((line, i) => (
+                        <div key={i}>{line}</div>
+                      ))}
+                    </div>
+
+                    <div className="text-right text-[10px] font-bold print:text-[9px]">
+                      {rightSignatory.signature ? (
+                        <img
+                          src={rightSignatory.signature}
+                          alt={rightSignatory.title}
+                          referrerPolicy="no-referrer"
+                          className={`object-contain ml-auto mb-1 ${
+                            denseLayout ? 'max-h-8 max-w-28' : 'max-h-11 max-w-32'
+                          } print:max-h-8`}
+                        />
+                      ) : (
+                        <div className={denseLayout ? 'h-6' : 'h-10'} />
+                      )}
+                      <div>{rightSignatory.title || 'Dy Manager, QC'}</div>
+                      <div>{rightSignatory.company || 'GPH Ispat Ltd.'}</div>
+                    </div>
+                  </div>
+
+                  {letterhead.footer && (
+                    <div className="text-center text-[10px] text-slate-600 pt-2 border-t border-slate-200 print:pt-1 print:text-[8.5px]">
+                      {letterhead.footer}
                     </div>
                   )}
                 </div>

@@ -1353,7 +1353,7 @@ function sanitizeSavedReportPayload(report: SavedReportRecord) {
     }),
     calcConfig: stripUndefinedDeep(sanitizeCalcConfigForCloud(report.calcConfig)),
     compactMode: Boolean(report.compactMode),
-    rowsPerPage: Math.min(50, Math.max(1, Math.round(Number(report.rowsPerPage) || 9))),
+    rowsPerPage: Math.min(50, Math.max(1, Math.round(Number(report.rowsPerPage) || 18))),
     createdBy: clampText(report.createdBy || 'qc-user', 160, 'qc-user'),
     createdAtMs:
       typeof report.createdAtMs === 'number' && Number.isFinite(report.createdAtMs) && report.createdAtMs > 0
@@ -1430,7 +1430,7 @@ function mapCloudSavedReport(
     rowsPerPage:
       typeof data.rowsPerPage === 'number' && Number.isFinite(data.rowsPerPage)
         ? Math.min(50, Math.max(1, Math.round(data.rowsPerPage)))
-        : 9,
+        : 18,
     createdBy: typeof data.createdBy === 'string' ? data.createdBy : '',
     createdAtMs:
       typeof data.createdAtMs === 'number' && Number.isFinite(data.createdAtMs)

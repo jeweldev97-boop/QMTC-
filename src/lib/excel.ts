@@ -216,17 +216,33 @@ export function selectBestSamplesForGroup(samples: Sample[], grade: string): Sam
   return chosen;
 }
 
+export function getMaxHeatsForRowsPerPage(rowsPerPage: number): number {
+  if (!Number.isFinite(rowsPerPage) || rowsPerPage <= 0) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return Math.max(1, Math.round(rowsPerPage / 3));
+}
+
 /**
  * Splits CertificateHeatGroup[] across A4 pages without ever breaking a Heat's rows across pages.
+ * Caps each page by both maxRowsPerPage and maxHeatsPerPage (default derived as rows/3, e.g. 18 -> 6 Heats).
  */
 export function paginateCertificateGroups(
   groups: CertificateHeatGroup[],
-  maxRowsPerPage: number
+  maxRowsPerPage: number,
+  maxHeatsPerPage?: number
 ): CertificatePageChunk[] {
   if (groups.length === 0) return [];
   if (!Number.isFinite(maxRowsPerPage) || maxRowsPerPage <= 0) {
     return [{ groups, startSl: 0 }];
   }
+
+  const effectiveMaxHeats =
+    maxHeatsPerPage != null
+      ? maxHeatsPerPage > 0
+        ? maxHeatsPerPage
+        : Number.POSITIVE_INFINITY
+      : getMaxHeatsForRowsPerPage(maxRowsPerPage);
 
   const pages: CertificatePageChunk[] = [];
   let currentGroups: CertificateHeatGroup[] = [];
@@ -236,7 +252,11 @@ export function paginateCertificateGroups(
 
   for (const g of groups) {
     const gRows = g.samples.length;
-    if (currentGroups.length > 0 && currentRows + gRows > maxRowsPerPage) {
+    if (
+      currentGroups.length > 0 &&
+      (currentRows + gRows > maxRowsPerPage ||
+        (Number.isFinite(effectiveMaxHeats) && currentGroups.length >= effectiveMaxHeats))
+    ) {
       pages.push({ groups: currentGroups, startSl: pageStartSl });
       currentGroups = [];
       currentRows = 0;
@@ -495,7 +515,7 @@ export function buildCertificateHtmlDocument(params: {
     calcConfig,
     leftSignatory,
     rightSignatory,
-    rowsPerPage = 9,
+    rowsPerPage = 18,
     compactMode = false,
   } = params;
 
@@ -504,6 +524,7 @@ export function buildCertificateHtmlDocument(params: {
     groups,
     compactMode ? Number.POSITIVE_INFINITY : rowsPerPage
   );
+  const denseLayout = compactMode || rowsPerPage >= 15;
   const totalPages = Math.max(1, pageChunks.length);
 
   const tablesHtml = `
@@ -547,7 +568,6 @@ export function buildCertificateHtmlDocument(params: {
 
   const renderPageHtml = (chunk: CertificatePageChunk, pageIndex: number): string => {
     let sl = chunk.startSl;
-    const isLastPage = pageIndex === totalPages - 1;
 
     const rowsHtml = chunk.groups
       .map((group) => {
@@ -607,7 +627,7 @@ export function buildCertificateHtmlDocument(params: {
       .join('');
 
     return `
-<div class="cert-page${compactMode ? ' compact' : ''}">
+<div class="cert-page${denseLayout ? ' compact' : ''}">
   <div class="top-header">
     ${letterhead.logo ? `<img class="top-logo" src="${letterhead.logo}" alt="Logo">` : ''}
     <h1>${escapeHtml(letterhead.name)}</h1>
@@ -683,39 +703,35 @@ export function buildCertificateHtmlDocument(params: {
     <tbody>${rowsHtml}</tbody>
   </table>
 
-  ${
-    isLastPage
-      ? `<div class="cert-box">
-          This is to certify that Tensile properties, Bending, Re-Bending Properties &amp; Chemical Composition Test Results of above mentioned Ribbed Bars conform to the requirements of BDS ISO 6935-2:2021 (Steel Grade ${escapeHtml(grade)})${spec.certExtra ? ` ${escapeHtml(spec.certExtra)}` : ''}.
-        </div>
+  <div class="cert-box">
+    This is to certify that Tensile properties, Bending, Re-Bending Properties &amp; Chemical Composition Test Results of above mentioned Ribbed Bars conform to the requirements of BDS ISO 6935-2:2021 (Steel Grade ${escapeHtml(grade)})${spec.certExtra ? ` ${escapeHtml(spec.certExtra)}` : ''}.
+  </div>
 
-        <div class="tech-grid">
-          <div class="tech-left">
-            <div><b>Strength is based on nominal cross-sectional area.</b></div>
-            <div>Conversion factor : 1 N/mm² = 1 MPa = 145 psi = 10.197 kg/cm²</div>
-            <div>CE = C + Mn/6 + (Cr+Mo+V)/5 + (Cu+Ni)/15</div>
-            <div><b>Manufacturing Route: ${escapeHtml(letterhead.manufacturingRoute || 'QEAF → LRF → CCM → DHR / WBF → QST')}</b></div>
-          </div>
-          <div>${tablesHtml}</div>
-        </div>
+  <div class="tech-grid">
+    <div class="tech-left">
+      <div><b>Strength is based on nominal cross-sectional area.</b></div>
+      <div>Conversion factor : 1 N/mm² = 1 MPa = 145 psi = 10.197 kg/cm²</div>
+      <div>CE = C + Mn/6 + (Cr+Mo+V)/5 + (Cu+Ni)/15</div>
+      <div><b>Manufacturing Route: ${escapeHtml(letterhead.manufacturingRoute || 'QEAF → LRF → CCM → DHR / WBF → QST')}</b></div>
+    </div>
+    <div>${tablesHtml}</div>
+  </div>
 
-        <div class="sig-row">
-          <div class="sig-box">
-            ${leftSignatory?.signature ? `<img class="sig-img" src="${leftSignatory.signature}" alt="${escapeHtml(leftSignatory.name)}">` : '<div class="sig-spacer"></div>'}
-            <div>${escapeHtml(leftSignatory?.title || 'Shift In-Charge, QC')}</div>
-            <div>${escapeHtml(leftSignatory?.company || 'GPH Ispat Ltd.')}</div>
-          </div>
-          <div class="center-stamp">${centerLines}</div>
-          <div class="sig-box right">
-            ${rightSignatory.signature ? `<img class="sig-img" src="${rightSignatory.signature}" alt="${escapeHtml(rightSignatory.title)}">` : '<div class="sig-spacer"></div>'}
-            <div>${escapeHtml(rightSignatory.title || 'Dy Manager, QC')}</div>
-            <div>${escapeHtml(rightSignatory.company || 'GPH Ispat Ltd.')}</div>
-          </div>
-        </div>
+  <div class="sig-row">
+    <div class="sig-box">
+      ${leftSignatory?.signature ? `<img class="sig-img" src="${leftSignatory.signature}" alt="${escapeHtml(leftSignatory.name)}">` : '<div class="sig-spacer"></div>'}
+      <div>${escapeHtml(leftSignatory?.title || 'Shift In-Charge, QC')}</div>
+      <div>${escapeHtml(leftSignatory?.company || 'GPH Ispat Ltd.')}</div>
+    </div>
+    <div class="center-stamp">${centerLines}</div>
+    <div class="sig-box right">
+      ${rightSignatory.signature ? `<img class="sig-img" src="${rightSignatory.signature}" alt="${escapeHtml(rightSignatory.title)}">` : '<div class="sig-spacer"></div>'}
+      <div>${escapeHtml(rightSignatory.title || 'Dy Manager, QC')}</div>
+      <div>${escapeHtml(rightSignatory.company || 'GPH Ispat Ltd.')}</div>
+    </div>
+  </div>
 
-        ${letterhead.footer ? `<div class="footer-note">${escapeHtml(letterhead.footer)}</div>` : ''}`
-      : `<div class="page-cont">Page ${pageIndex + 1} of ${totalPages} &mdash; Continued on next page&hellip;</div>`
-  }
+  ${letterhead.footer ? `<div class="footer-note">${escapeHtml(letterhead.footer)}</div>` : ''}
 </div>`;
   };
 

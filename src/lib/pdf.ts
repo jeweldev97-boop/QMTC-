@@ -100,14 +100,25 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
     calcConfig,
     leftSignatory,
     rightSignatory,
-    rowsPerPage = 9,
+    rowsPerPage = 18,
     compactMode = false,
   } = params;
 
   const spec = STANDARDS[grade];
-  const effectiveRowsPerPage = compactMode ? 999 : Math.max(6, rowsPerPage);
+  const effectiveRowsPerPage = compactMode
+    ? Number.POSITIVE_INFINITY
+    : Math.max(6, rowsPerPage);
   const pageChunks = paginateCertificateGroups(groups, effectiveRowsPerPage);
   const totalPages = Math.max(1, pageChunks.length);
+  const maxRowsOnPage = pageChunks.reduce(
+    (max, chunk) =>
+      Math.max(
+        max,
+        chunk.groups.reduce((sum, g) => sum + g.samples.length, 0)
+      ),
+    0
+  );
+  const tightLayout = compactMode || effectiveRowsPerPage >= 15 || maxRowsOnPage > 12;
 
   const [logoImg, leftSigImg, rightSigImg] = await Promise.all([
     loadImageForPdf(letterhead.logo),
@@ -161,10 +172,10 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
   });
 
   const drawPageHeader = (pageIndex: number): number => {
-    let y = compactMode ? 7.5 : 8.5;
+    let y = tightLayout ? 7.2 : 8.5;
 
     if (logoImg) {
-      const dim = fitDimensions(logoImg.width, logoImg.height, 30, compactMode ? 11 : 13.5);
+      const dim = fitDimensions(logoImg.width, logoImg.height, 30, tightLayout ? 11 : 13.5);
       doc.addImage(
         logoImg.dataUrl,
         logoImg.format,
@@ -177,38 +188,38 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
 
     doc.setTextColor(17, 24, 39);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(compactMode ? 12 : 13.5);
+    doc.setFontSize(tightLayout ? 12 : 13.5);
     doc.text(pdfSafeText(letterhead.name || 'GPH ispat Ltd.'), centerX, y, {
       align: 'center',
     });
-    y += compactMode ? 3.8 : 4.3;
+    y += tightLayout ? 3.8 : 4.3;
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(compactMode ? 7.5 : 8);
+    doc.setFontSize(tightLayout ? 7.4 : 8);
     const addrLine = `${letterhead.addr}${letterhead.contact ? ` · ${letterhead.contact}` : ''}`;
     doc.text(pdfSafeText(addrLine), centerX, y, { align: 'center' });
-    y += compactMode ? 3.5 : 4;
+    y += tightLayout ? 3.4 : 4;
 
     if (sectionTitle) {
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(compactMode ? 8 : 8.8);
+      doc.setFontSize(tightLayout ? 8 : 8.8);
       doc.text(pdfSafeText(sectionTitle), centerX, y, { align: 'center' });
-      y += compactMode ? 3.6 : 4.1;
+      y += tightLayout ? 3.5 : 4.1;
     }
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(compactMode ? 9 : 9.8);
+    doc.setFontSize(tightLayout ? 9 : 9.8);
     const certTitle = 'Manufacturer Test Certificate (MTC)';
     doc.text(certTitle, centerX, y, { align: 'center' });
     const titleW = doc.getTextWidth(certTitle);
     doc.setLineWidth(0.25);
     doc.line(centerX - titleW / 2, y + 0.7, centerX + titleW / 2, y + 0.7);
-    y += compactMode ? 4.5 : 5.5;
+    y += tightLayout ? 4.4 : 5.5;
 
     // Meta row (3 lines left / 3 lines right)
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(compactMode ? 7.2 : 7.8);
-    const lineStep = compactMode ? 3.3 : 3.7;
+    doc.setFontSize(tightLayout ? 7.2 : 7.8);
+    const lineStep = tightLayout ? 3.2 : 3.7;
     const leftMeta = [
       `Party Name: ${meta.party || '-'}`,
       `Delivery Address: ${meta.addr || '-'}`,
@@ -226,11 +237,11 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
     rightMeta.forEach((txt, i) => {
       doc.text(pdfSafeText(txt), pageWidth - marginX, y + i * lineStep, { align: 'right' });
     });
-    y += lineStep * 3 + 1;
+    y += lineStep * 3 + (tightLayout ? 0.8 : 1);
 
     // Sub-bar
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(compactMode ? 7.2 : 7.8);
+    doc.setFontSize(tightLayout ? 7.2 : 7.8);
     doc.text(
       'Tensile, Bend, Re-Bend & Chemical Composition Test Results of Ribbed Bars',
       marginX,
@@ -242,7 +253,7 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
       y,
       { align: 'right' }
     );
-    return y + 1.8;
+    return y + (tightLayout ? 1.5 : 1.8);
   };
 
   const headRows: RowInput[] = [
@@ -316,21 +327,26 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
     ],
   ];
 
-  const drawLastPageFooter = (startY: number) => {
-    let y = startY + (compactMode ? 2 : 3);
+  const drawPageFooter = (startY: number) => {
+    let y = startY + (tightLayout ? 2 : 3);
 
     // Prepare certification box text with safe wrapping so it never overflows left/right edges
     doc.setFont('helvetica', 'bold');
-    const certFontSize = compactMode ? 6.2 : 6.7;
+    const certFontSize = tightLayout ? 6.2 : 6.7;
     doc.setFontSize(certFontSize);
     const certText = pdfSafeText(
       `This is to certify that Tensile properties, Bending, Re-Bending Properties & Chemical Composition Test Results of above mentioned Ribbed Bars conform to the requirements of BDS ISO 6935-2:2021 (Steel Grade ${grade})${spec.certExtra ? ` ${spec.certExtra}` : ''}.`
     );
     const certLines = doc.splitTextToSize(certText, usableWidth - 6) as string[];
-    const certLineH = compactMode ? 2.9 : 3.2;
-    const certBoxH = Math.max(compactMode ? 5.2 : 6.2, certLines.length * certLineH + 2.2);
+    const certLineH = tightLayout ? 2.9 : 3.2;
+    const certBoxH = Math.max(tightLayout ? 5.2 : 6.2, certLines.length * certLineH + 2.2);
 
-    const neededHeight = (compactMode ? 40 : 48) + certBoxH;
+    const tableRowH = tightLayout ? 3.2 : 3.6;
+    const headerBarH = tightLayout ? 4.2 : 4.8;
+    const gridH = headerBarH + tableRowH * 5;
+    const sigFooterReserve = (tightLayout ? 24 : 29) + (letterhead.footer ? 4 : 0);
+
+    const neededHeight = certBoxH + gridH + sigFooterReserve;
     if (y + neededHeight > pageHeight - 4) {
       doc.addPage('a4', 'landscape');
       y = 10;
@@ -344,27 +360,24 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
     doc.setFontSize(certFontSize);
     doc.setTextColor(17, 24, 39);
     const firstLineY =
-      y + (certBoxH - (certLines.length - 1) * certLineH) / 2 + (compactMode ? 0.9 : 1.0);
+      y + (certBoxH - (certLines.length - 1) * certLineH) / 2 + (tightLayout ? 0.9 : 1.0);
     certLines.forEach((line, idx) => {
       doc.text(line, centerX, firstLineY + idx * certLineH, { align: 'center' });
     });
     y += certBoxH;
 
-    // Tech Grid: Left Box (110mm) + Right Tables 2,8,9 (175mm)
+    // Tech Grid: Left Box (108mm) + Right Tables 2,8,9 (177mm)
     const leftW = 108;
     const rightW = usableWidth - leftW;
-    const tableRowH = compactMode ? 3.2 : 3.6;
-    const headerBarH = compactMode ? 4.2 : 4.8;
-    const gridH = headerBarH + tableRowH * 5;
 
     doc.rect(marginX, y, leftW, gridH);
     doc.rect(marginX + leftW, y, rightW, gridH);
 
     // Left tech notes
-    let ty = y + (compactMode ? 3.5 : 4.2);
-    const tStep = compactMode ? 3.5 : 4.1;
+    let ty = y + (tightLayout ? 3.5 : 4.2);
+    const tStep = tightLayout ? 3.5 : 4.1;
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(compactMode ? 6.4 : 7.0);
+    doc.setFontSize(tightLayout ? 6.4 : 7.0);
     doc.text('Strength is based on nominal cross-sectional area.', marginX + 2.5, ty);
     ty += tStep;
     doc.setFont('helvetica', 'normal');
@@ -391,11 +404,11 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
     doc.setFillColor(248, 250, 252);
     doc.rect(rx, y, rightW, headerBarH, 'FD');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(compactMode ? 5.9 : 6.4);
+    doc.setFontSize(tightLayout ? 5.9 : 6.4);
     doc.text(
       'BDS ISO 6935-2:2021 Standard (Tables - 2,8,9: Nominal Mass per Unit Length, Permissible Deviations & Mandrel Diameters used for Bend and Re-bend Test)',
       rx + rightW / 2,
-      y + (compactMode ? 2.9 : 3.3),
+      y + (tightLayout ? 2.9 : 3.3),
       { align: 'center', maxWidth: rightW - 2 }
     );
 
@@ -417,7 +430,7 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
       const ry = y + headerBarH + rIdx * tableRowH;
       doc.rect(rx, ry, lblColW, tableRowH);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(compactMode ? 5.6 : 6.1);
+      doc.setFontSize(tightLayout ? 5.6 : 6.1);
       doc.text(r.label, rx + 1.5, ry + tableRowH - 1);
 
       doc.setFont('helvetica', r.bold ? 'bold' : 'normal');
@@ -428,17 +441,17 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
       });
     });
 
-    y += gridH + (compactMode ? 4 : 6);
+    y += gridH + (tightLayout ? 3.5 : 5.5);
 
     // 3-Column Signatures & Center Stamp
-    const sigBlockHeight = compactMode ? 17 : 21;
+    const sigBlockHeight = tightLayout ? 17 : 21;
     if (y + sigBlockHeight > pageHeight - 4) {
       doc.addPage('a4', 'landscape');
       y = 14;
     }
 
-    const sigImgMaxH = compactMode ? 9.5 : 12;
-    const sigImgMaxW = compactMode ? 28 : 34;
+    const sigImgMaxH = tightLayout ? 9.5 : 12;
+    const sigImgMaxW = tightLayout ? 28 : 34;
 
     if (leftSigImg) {
       const dim = fitDimensions(leftSigImg.width, leftSigImg.height, sigImgMaxW, sigImgMaxH);
@@ -467,7 +480,7 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
     const sigTextY = y + sigImgMaxH + 3.2;
     doc.setTextColor(17, 24, 39);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(compactMode ? 7.0 : 7.5);
+    doc.setFontSize(tightLayout ? 7.0 : 7.5);
     doc.text(
       pdfSafeText(leftSignatory?.title || 'Shift In-Charge, QC'),
       marginX,
@@ -500,7 +513,7 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
     if (stampLines.length > 0) {
       doc.setTextColor(91, 75, 183);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(compactMode ? 7.6 : 8.4);
+      doc.setFontSize(tightLayout ? 7.6 : 8.4);
       const stampStartY = y + sigImgMaxH + 4 - (stampLines.length - 1) * 1.6;
       stampLines.forEach((line, idx) => {
         doc.text(pdfSafeText(line), centerX, stampStartY + idx * 3.4, { align: 'center' });
@@ -510,8 +523,8 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
     if (letterhead.footer) {
       doc.setTextColor(71, 85, 105);
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7.0);
-      doc.text(pdfSafeText(letterhead.footer), centerX, sigTextY + 7.5, { align: 'center' });
+      doc.setFontSize(6.8);
+      doc.text(pdfSafeText(letterhead.footer), centerX, sigTextY + 7.2, { align: 'center' });
     }
   };
 
@@ -597,8 +610,10 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
       body: bodyRows,
       styles: {
         font: 'helvetica',
-        fontSize: compactMode ? 6.0 : 6.7,
-        cellPadding: compactMode ? { top: 0.7, right: 0.7, bottom: 0.7, left: 0.7 } : { top: 1.1, right: 0.9, bottom: 1.1, left: 0.9 },
+        fontSize: tightLayout ? 6.0 : 6.7,
+        cellPadding: tightLayout
+          ? { top: 0.72, right: 0.7, bottom: 0.72, left: 0.7 }
+          : { top: 1.1, right: 0.9, bottom: 1.1, left: 0.9 },
         halign: 'center',
         valign: 'middle',
         lineColor: [51, 65, 85],
@@ -609,13 +624,15 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
         fillColor: [241, 245, 249],
         textColor: [17, 24, 39],
         fontStyle: 'bold',
-        fontSize: compactMode ? 5.6 : 6.2,
-        cellPadding: compactMode ? { top: 0.7, right: 0.6, bottom: 0.7, left: 0.6 } : { top: 0.9, right: 0.7, bottom: 0.9, left: 0.7 },
+        fontSize: tightLayout ? 5.6 : 6.2,
+        cellPadding: tightLayout
+          ? { top: 0.65, right: 0.6, bottom: 0.65, left: 0.6 }
+          : { top: 0.9, right: 0.7, bottom: 0.9, left: 0.7 },
       },
       columnStyles,
       didParseCell: (data) => {
         if (data.section === 'head' && data.row.index === 2) {
-          data.cell.styles.fontSize = compactMode ? 5.0 : 5.4;
+          data.cell.styles.fontSize = tightLayout ? 5.0 : 5.4;
         }
       },
     });
@@ -624,19 +641,7 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
       (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ??
       tableStartY + 40;
 
-    if (pageIndex === totalPages - 1) {
-      drawLastPageFooter(finalY);
-    } else {
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.5);
-      doc.setTextColor(71, 85, 105);
-      doc.text(
-        `Page ${pageIndex + 1} of ${totalPages} - Continued on next page...`,
-        pageWidth - marginX,
-        Math.min(pageHeight - 6, finalY + 6),
-        { align: 'right' }
-      );
-    }
+    drawPageFooter(finalY);
   });
 
   const safeRef = (meta.ref || meta.party || 'Report')
