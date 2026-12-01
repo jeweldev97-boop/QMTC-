@@ -537,6 +537,27 @@ export function normalizeHeatForReport(params: {
   const ysMax = spec.ys[1];
   const tsMin = spec.tsMin ?? 0;
 
+  // Heat-level single Agt (%) so every Heat displays one merged Agt value on MTC reports
+  const validAgts = samples
+    .map((s) => s.agt)
+    .filter((v): v is number => v != null && Number.isFinite(v) && v >= spec.agt);
+  let heatAgt: number;
+  if (validAgts.length > 0) {
+    const distinctValid = new Set(validAgts.map((v) => Number(v.toFixed(1))));
+    if (distinctValid.size === 1) {
+      heatAgt = [...distinctValid][0];
+    } else {
+      const avg = validAgts.reduce((acc, v) => acc + v, 0) / validAgts.length;
+      heatAgt = Math.max(spec.agt, Math.round(avg * 10) / 10);
+    }
+  } else {
+    const cfgRange = resolveGradeAgtRange(grade, calcConfig);
+    const minAgt = Math.max(spec.agt + 0.2, cfgRange.min);
+    const maxAgt = Math.max(minAgt + 0.8, cfgRange.max);
+    const heatAgtSeed = `${cleanHeat}|${samples[0]?.date ?? ''}|${samples[0]?.dia ?? 'na'}|${grade}|agt`;
+    heatAgt = pickDeterministic(minAgt, maxAgt, heatAgtSeed, 1);
+  }
+
   const normalizedSamples = samples.map((s, idx) => {
     const seedBase = `${cleanHeat}|${s.date}|${s.dia ?? 'na'}|${idx}|${grade}`;
 
@@ -592,19 +613,10 @@ export function normalizeHeatForReport(params: {
       tsChanged = true;
     }
 
-    // Agt (%)
-    let nextAgt = s.agt;
-    if (nextAgt == null || !Number.isFinite(nextAgt) || nextAgt < spec.agt) {
-      const cfgRange = resolveGradeAgtRange(grade, calcConfig);
-      const minAgt = Math.max(spec.agt + 0.2, cfgRange.min);
-      const maxAgt = Math.max(minAgt + 0.8, cfgRange.max);
-      nextAgt = pickDeterministic(minAgt, maxAgt, `${seedBase}|agt`, 1);
-    }
-
     // A (%)
     let nextA = s.a;
     if (nextA == null || !Number.isFinite(nextA) || nextA < spec.a) {
-      const minA = Math.max(spec.a + 1.2, (nextAgt ?? spec.agt) + 3.2);
+      const minA = Math.max(spec.a + 1.2, heatAgt + 3.2);
       nextA = pickDeterministic(minA, minA + 6.0, `${seedBase}|a`, 1);
     }
 
@@ -613,7 +625,7 @@ export function normalizeHeatForReport(params: {
       mass: nextMass,
       ys: nextYs,
       ts: nextTs,
-      agt: nextAgt,
+      agt: heatAgt,
       a: nextA,
       ch: nextCh,
       actualDia: massChanged ? null : s.actualDia,
@@ -662,14 +674,13 @@ export function applyReportGroupOverrides(
       };
     });
 
-    const distinctAgt = new Set(nextSamples.map((s) => s.agt).filter((v) => v != null));
     const distinctA = new Set(nextSamples.map((s) => s.a).filter((v) => v != null));
 
     return {
       ...group,
       ch: nextCh,
       samples: nextSamples,
-      mergeAgt: distinctAgt.size <= 1,
+      mergeAgt: true,
       mergeA: distinctA.size <= 1,
     };
   });

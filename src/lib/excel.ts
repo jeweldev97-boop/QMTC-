@@ -304,7 +304,6 @@ export function buildCertificateHeatGroups(params: {
         if (s.dia != null) diaSet.add(s.dia);
       }
 
-      const distinctAgt = new Set(normalized.samples.map((s) => s.agt).filter((v) => v != null));
       const distinctA = new Set(normalized.samples.map((s) => s.a).filter((v) => v != null));
 
       groups.push({
@@ -316,7 +315,7 @@ export function buildCertificateHeatGroups(params: {
         rebend: 'Satisfactory',
         status: 'PASS',
         actualStatus,
-        mergeAgt: distinctAgt.size <= 1,
+        mergeAgt: true,
         mergeA: distinctA.size <= 1,
       });
     }
@@ -409,7 +408,6 @@ export function buildCertificateHeatGroups(params: {
       if (s.dia != null) diaSet.add(s.dia);
     }
 
-    const distinctAgt = new Set(normalized.samples.map((s) => s.agt).filter((v) => v != null));
     const distinctA = new Set(normalized.samples.map((s) => s.a).filter((v) => v != null));
 
     groups.push({
@@ -421,7 +419,7 @@ export function buildCertificateHeatGroups(params: {
       rebend: 'Satisfactory',
       status: 'PASS',
       actualStatus,
-      mergeAgt: distinctAgt.size <= 1,
+      mergeAgt: true,
       mergeA: distinctA.size <= 1,
     });
   }
@@ -577,11 +575,9 @@ export function buildCertificateHtmlDocument(params: {
               <td>${s.ts || '—'}</td>
               <td>${ratio}</td>
               ${
-                group.mergeAgt
-                  ? idx === 0
-                    ? `<td rowspan="${rowSpan}">${formatValue(agtFirst, 1)}</td>`
-                    : ''
-                  : `<td>${formatValue(s.agt, 1)}</td>`
+                idx === 0
+                  ? `<td rowspan="${rowSpan}">${formatValue(agtFirst, 1)}</td>`
+                  : ''
               }
               ${
                 group.mergeA

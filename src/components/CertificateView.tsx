@@ -635,6 +635,30 @@ export function CertificateView({
     });
   };
 
+  const handleUpdateGroupAgtOverride = (
+    gIdx: number,
+    sampleCount: number,
+    val: number | null
+  ) => {
+    setGroupOverrides((prev) => {
+      const prevGroup = prev[gIdx] ?? {};
+      const nextSamples = { ...(prevGroup.samples ?? {}) };
+      for (let i = 0; i < sampleCount; i++) {
+        nextSamples[i] = {
+          ...(nextSamples[i] ?? {}),
+          agt: val,
+        };
+      }
+      return {
+        ...prev,
+        [gIdx]: {
+          ...prevGroup,
+          samples: nextSamples,
+        },
+      };
+    });
+  };
+
   const handleUpdateChemOverride = (
     gIdx: number,
     key: ChemKey,
@@ -2962,32 +2986,28 @@ export function CertificateView({
                                 <td className={`border border-slate-500 ${cellPad}`}>
                                   {ratio}
                                 </td>
-                                {group.mergeAgt && !editPreviewMode ? (
-                                  idx === 0 && (
-                                    <td
-                                      rowSpan={rowSpan}
-                                      className={`border border-slate-500 ${cellPad}`}
-                                    >
-                                      {formatValue(agtFirst, 1)}
-                                    </td>
-                                  )
-                                ) : (
-                                  <td className={`border border-slate-500 ${cellPad}`}>
+                                {idx === 0 && (
+                                  <td
+                                    rowSpan={rowSpan}
+                                    className={`border border-slate-500 ${cellPad}`}
+                                  >
                                     {editPreviewMode && globalGroupIdx >= 0 ? (
                                       <EditableCellInput
-                                        value={s.agt}
+                                        value={agtFirst}
                                         decimals={1}
                                         step="0.1"
                                         widthClass="w-12"
-                                        ariaLabel={`Agt ${group.heat} row ${idx + 1}`}
+                                        ariaLabel={`Agt ${group.heat}`}
                                         onCommit={(next) =>
-                                          handleUpdateSampleOverride(globalGroupIdx, idx, {
-                                            agt: next,
-                                          })
+                                          handleUpdateGroupAgtOverride(
+                                            globalGroupIdx,
+                                            group.samples.length,
+                                            next
+                                          )
                                         }
                                       />
                                     ) : (
-                                      formatValue(s.agt, 1)
+                                      formatValue(agtFirst, 1)
                                     )}
                                   </td>
                                 )}

@@ -132,8 +132,8 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
   const colWidths = [
     7.5, // 0 SL. No.
     20.0, // 1 Heat No.
-    17.5, // 2 Date of Testing
-    10.5, // 3 Nominal Dia
+    16.5, // 2 Date of Testing
+    10.0, // 3 Nominal Dia
     12.5, // 4 Nominal Area
     11.0, // 5 Actual Dia
     12.5, // 6 Actual Mass
@@ -142,17 +142,17 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
     11.5, // 9 Tensile Load
     12.5, // 10 TS
     11.0, // 11 TS/YS Ratio
-    13.5, // 12 Agt
+    16.0, // 12 Agt
     13.5, // 13 A
-    15.5, // 14 Bend
-    15.5, // 15 Re-Bend
+    15.0, // 14 Bend
+    15.0, // 15 Re-Bend
     10.5, // 16 C
     10.5, // 17 Si
     10.5, // 18 Mn
     10.5, // 19 P
     10.5, // 20 S
     10.5, // 21 CE
-    14.0, // 22 QC Remarks
+    13.5, // 22 QC Remarks
   ];
 
   const columnStyles: Record<number, { cellWidth: number }> = {};
@@ -318,24 +318,36 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
 
   const drawLastPageFooter = (startY: number) => {
     let y = startY + (compactMode ? 2 : 3);
-    const neededHeight = compactMode ? 46 : 54;
+
+    // Prepare certification box text with safe wrapping so it never overflows left/right edges
+    doc.setFont('helvetica', 'bold');
+    const certFontSize = compactMode ? 6.2 : 6.7;
+    doc.setFontSize(certFontSize);
+    const certText = pdfSafeText(
+      `This is to certify that Tensile properties, Bending, Re-Bending Properties & Chemical Composition Test Results of above mentioned Ribbed Bars conform to the requirements of BDS ISO 6935-2:2021 (Steel Grade ${grade})${spec.certExtra ? ` ${spec.certExtra}` : ''}.`
+    );
+    const certLines = doc.splitTextToSize(certText, usableWidth - 6) as string[];
+    const certLineH = compactMode ? 2.9 : 3.2;
+    const certBoxH = Math.max(compactMode ? 5.2 : 6.2, certLines.length * certLineH + 2.2);
+
+    const neededHeight = (compactMode ? 40 : 48) + certBoxH;
     if (y + neededHeight > pageHeight - 4) {
       doc.addPage('a4', 'landscape');
       y = 10;
     }
 
     // Certification box
-    const certBoxH = compactMode ? 5.2 : 6.2;
     doc.setDrawColor(51, 65, 85);
     doc.setLineWidth(0.25);
     doc.rect(marginX, y, usableWidth, certBoxH);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(compactMode ? 6.8 : 7.4);
+    doc.setFontSize(certFontSize);
     doc.setTextColor(17, 24, 39);
-    const certText = pdfSafeText(
-      `This is to certify that Tensile properties, Bending, Re-Bending Properties & Chemical Composition Test Results of above mentioned Ribbed Bars conform to the requirements of BDS ISO 6935-2:2021 (Steel Grade ${grade})${spec.certExtra ? ` ${spec.certExtra}` : ''}.`
-    );
-    doc.text(certText, centerX, y + (compactMode ? 3.5 : 4.2), { align: 'center' });
+    const firstLineY =
+      y + (certBoxH - (certLines.length - 1) * certLineH) / 2 + (compactMode ? 0.9 : 1.0);
+    certLines.forEach((line, idx) => {
+      doc.text(line, centerX, firstLineY + idx * certLineH, { align: 'center' });
+    });
     y += certBoxH;
 
     // Tech Grid: Left Box (110mm) + Right Tables 2,8,9 (175mm)
@@ -546,12 +558,8 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
         row.push(s.ts ? String(s.ts) : '-');
         row.push(ratio);
 
-        if (group.mergeAgt) {
-          if (idx === 0) {
-            row.push({ content: formatValue(agtFirst, 1), rowSpan });
-          }
-        } else {
-          row.push(formatValue(s.agt, 1));
+        if (idx === 0) {
+          row.push({ content: formatValue(agtFirst, 1), rowSpan });
         }
 
         if (group.mergeA) {
@@ -605,6 +613,11 @@ async function buildCertificatePdfDocument(params: CertificatePdfParams): Promis
         cellPadding: compactMode ? { top: 0.7, right: 0.6, bottom: 0.7, left: 0.6 } : { top: 0.9, right: 0.7, bottom: 0.9, left: 0.7 },
       },
       columnStyles,
+      didParseCell: (data) => {
+        if (data.section === 'head' && data.row.index === 2) {
+          data.cell.styles.fontSize = compactMode ? 5.0 : 5.4;
+        }
+      },
     });
 
     const finalY =
