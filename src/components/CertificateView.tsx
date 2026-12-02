@@ -295,7 +295,7 @@ function EditableCellInput({
             setDraft(formatted);
           }
         }}
-        className={`no-print ${widthClass} px-1 py-0.5 text-center font-mono-num text-[10px] rounded border border-blue-400 bg-blue-50/80 text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-600`}
+        className={`no-print ${widthClass} px-0.5 py-0.5 text-center font-mono-num text-[9.5px] rounded border border-blue-400 bg-blue-50/80 text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-600`}
       />
       <span className="hidden print:inline">
         {value != null && Number.isFinite(value)
@@ -304,6 +304,88 @@ function EditableCellInput({
             : formatValue(value, decimals)
           : '—'}
       </span>
+    </>
+  );
+}
+
+function EditableTextInput({
+  value,
+  widthClass = 'w-[68px]',
+  onCommit,
+  ariaLabel,
+}: {
+  value: string;
+  widthClass?: string;
+  onCommit: (next: string) => void;
+  ariaLabel: string;
+}) {
+  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState(value);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(value);
+    }
+  }, [value, focused]);
+
+  return (
+    <>
+      <input
+        type="text"
+        value={focused ? draft : value}
+        aria-label={ariaLabel}
+        onFocus={(e) => {
+          setFocused(true);
+          setDraft(value);
+          e.currentTarget.select();
+        }}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          if (raw.trim().length > 0) {
+            onCommit(raw.trim());
+          }
+        }}
+        onBlur={() => {
+          setFocused(false);
+          const trimmed = draft.trim();
+          if (trimmed.length > 0) {
+            onCommit(trimmed);
+          } else {
+            setDraft(value);
+          }
+        }}
+        className={`no-print ${widthClass} px-0.5 py-0.5 text-center font-mono-num font-bold text-[9.5px] rounded border border-blue-400 bg-blue-50/80 text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-600`}
+      />
+      <span className="hidden print:inline">{value}</span>
+    </>
+  );
+}
+
+function EditableDateInput({
+  value,
+  onCommit,
+  ariaLabel,
+}: {
+  value: string;
+  onCommit: (next: string) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <>
+      <input
+        type="date"
+        value={/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : ''}
+        aria-label={ariaLabel}
+        onChange={(e) => {
+          const next = e.target.value;
+          if (/^\d{4}-\d{2}-\d{2}$/.test(next)) {
+            onCommit(next);
+          }
+        }}
+        className="no-print w-[96px] px-0.5 py-0.5 text-center font-mono-num text-[9px] rounded border border-blue-400 bg-blue-50/80 text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-600"
+      />
+      <span className="hidden print:inline">{formatDateDisplay(value)}</span>
     </>
   );
 }
@@ -600,6 +682,8 @@ export function CertificateView({
   const overrideEditCount = useMemo(() => {
     let count = 0;
     for (const gOv of Object.values(groupOverrides)) {
+      if (gOv.heat) count += 1;
+      if (gOv.date) count += 1;
       if (gOv.ch) count += Object.keys(gOv.ch).length;
       if (gOv.samples) {
         for (const sOv of Object.values(gOv.samples)) {
@@ -609,6 +693,22 @@ export function CertificateView({
     }
     return count;
   }, [groupOverrides]);
+
+  const handleUpdateGroupMetaOverride = (
+    gIdx: number,
+    patch: { heat?: string; date?: string }
+  ) => {
+    setGroupOverrides((prev) => {
+      const prevGroup = prev[gIdx] ?? {};
+      return {
+        ...prev,
+        [gIdx]: {
+          ...prevGroup,
+          ...patch,
+        },
+      };
+    });
+  };
 
   const handleUpdateSampleOverride = (
     gIdx: number,
@@ -2538,8 +2638,8 @@ export function CertificateView({
             <div className="no-print rounded-lg border border-blue-200 bg-blue-50/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-950">
               <span>
                 {lang === 'en'
-                  ? 'Edit Mode Active: Adjust Actual Mass, YS, TS, Agt, A, or Chemical values (C, Si, Mn, P, S, CE) directly in the table below. Actual Dia, Loads, and TS/YS Ratio recalculate automatically and apply to PDF, Excel, Print, and Saved Archive.'
-                  : 'এডিট মোড চালু: নিচের টেবিল থেকে সরাসরি Actual Mass, YS, TS, Agt, A এবং Chemical মান (C, Si, Mn, P, S, CE) পরিবর্তন করুন। Actual Dia, Load ও Ratio অটো হিসাব হয়ে PDF, Print ও আর্কাইভে সেভ হবে।'}
+                  ? 'Edit Mode Active: Adjust Heat No., Date of Testing, Actual Mass, YS, TS, Agt, A, or Chemical values (C, Si, Mn, P, S, CE) directly in the table below. Actual Dia, Loads, and TS/YS Ratio recalculate automatically and apply to PDF, Excel, Print, and Saved Archive.'
+                  : 'এডিট মোড চালু: নিচের টেবিল থেকে সরাসরি Heat No., Date of Testing, Actual Mass, YS, TS, Agt, A এবং Chemical মান (C, Si, Mn, P, S, CE) পরিবর্তন করুন। Actual Dia, Load ও Ratio অটো হিসাব হয়ে PDF, Print ও আর্কাইভে সেভ হবে।'}
               </span>
               <button
                 type="button"
@@ -2756,21 +2856,22 @@ export function CertificateView({
                   </div>
 
                   <div
-                    className={`flex flex-wrap justify-between gap-2 font-bold ${
+                    className={`flex flex-wrap items-center justify-between gap-2 lg:grid lg:grid-cols-[1fr_auto_1fr] print:grid print:grid-cols-[1fr_auto_1fr] font-bold ${
                       denseLayout ? 'text-[10px]' : 'text-[11px]'
                     }`}
                   >
-                    <span>
+                    <span className="text-left">
                       Tensile, Bend, Re-Bend &amp; Chemical Composition Test Results of Ribbed Bars
                     </span>
-                    <span>
+                    <span className="text-center whitespace-nowrap">
                       Frog Mark: GPH / {grade}
                       {diametersText ? ` ${diametersText}` : ''}
                     </span>
+                    <span className="hidden lg:block print:block" />
                   </div>
 
                   {/* 23-Column Certificate Data Table */}
-                  <div className="overflow-x-auto">
+                  <div className="overflow-x-auto print:overflow-visible">
                     <table
                       className={`w-full border-collapse font-mono-num text-center ${
                         denseLayout ? 'text-[8.5px]' : 'text-[9.5px]'
@@ -2902,21 +3003,46 @@ export function CertificateView({
                                 {idx === 0 && (
                                   <td
                                     rowSpan={rowSpan}
-                                    className={`border border-slate-500 px-2 min-w-[78px] whitespace-nowrap ${
+                                    className={`border border-slate-500 px-1.5 min-w-[70px] whitespace-nowrap ${
                                       denseLayout ? 'py-0.5 print:py-[1px]' : 'py-1 print:py-0.5'
                                     } font-bold`}
                                   >
-                                    {group.heat}
+                                    {editPreviewMode && globalGroupIdx >= 0 ? (
+                                      <EditableTextInput
+                                        value={group.heat}
+                                        widthClass="w-[64px]"
+                                        ariaLabel={`Heat No. row ${gIdx + 1}`}
+                                        onCommit={(next) =>
+                                          handleUpdateGroupMetaOverride(globalGroupIdx, {
+                                            heat: next,
+                                          })
+                                        }
+                                      />
+                                    ) : (
+                                      group.heat
+                                    )}
                                   </td>
                                 )}
                                 {idx === 0 && (
                                   <td
                                     rowSpan={rowSpan}
-                                    className={`border border-slate-500 px-2 min-w-[74px] whitespace-nowrap ${
+                                    className={`border border-slate-500 px-1.5 min-w-[70px] whitespace-nowrap ${
                                       denseLayout ? 'py-0.5 print:py-[1px]' : 'py-1 print:py-0.5'
                                     }`}
                                   >
-                                    {formatDateDisplay(group.date)}
+                                    {editPreviewMode && globalGroupIdx >= 0 ? (
+                                      <EditableDateInput
+                                        value={group.date}
+                                        ariaLabel={`Date of Testing ${group.heat}`}
+                                        onCommit={(next) =>
+                                          handleUpdateGroupMetaOverride(globalGroupIdx, {
+                                            date: next,
+                                          })
+                                        }
+                                      />
+                                    ) : (
+                                      formatDateDisplay(group.date)
+                                    )}
                                   </td>
                                 )}
                                 <td className={`border border-slate-500 ${cellPad}`}>
@@ -2934,7 +3060,7 @@ export function CertificateView({
                                       value={s.mass}
                                       decimals={3}
                                       step="0.001"
-                                      widthClass="w-16"
+                                      widthClass="w-[52px]"
                                       ariaLabel={`Actual mass ${group.heat} row ${idx + 1}`}
                                       onCommit={(next) =>
                                         handleUpdateSampleOverride(globalGroupIdx, idx, {
@@ -2955,7 +3081,7 @@ export function CertificateView({
                                       value={s.ys > 0 ? s.ys : null}
                                       decimals={0}
                                       step="1"
-                                      widthClass="w-14"
+                                      widthClass="w-[42px]"
                                       ariaLabel={`YS ${group.heat} row ${idx + 1}`}
                                       onCommit={(next) =>
                                         handleUpdateSampleOverride(globalGroupIdx, idx, {
@@ -2976,7 +3102,7 @@ export function CertificateView({
                                       value={s.ts > 0 ? s.ts : null}
                                       decimals={0}
                                       step="1"
-                                      widthClass="w-14"
+                                      widthClass="w-[42px]"
                                       ariaLabel={`TS ${group.heat} row ${idx + 1}`}
                                       onCommit={(next) =>
                                         handleUpdateSampleOverride(globalGroupIdx, idx, {
@@ -3001,7 +3127,7 @@ export function CertificateView({
                                         value={agtFirst}
                                         decimals={1}
                                         step="0.1"
-                                        widthClass="w-12"
+                                        widthClass="w-[38px]"
                                         ariaLabel={`Agt ${group.heat}`}
                                         onCommit={(next) =>
                                           handleUpdateGroupAgtOverride(
@@ -3032,7 +3158,7 @@ export function CertificateView({
                                         value={s.a}
                                         decimals={1}
                                         step="0.1"
-                                        widthClass="w-12"
+                                        widthClass="w-[38px]"
                                         ariaLabel={`A ${group.heat} row ${idx + 1}`}
                                         onCommit={(next) =>
                                           handleUpdateSampleOverride(globalGroupIdx, idx, {
@@ -3063,7 +3189,7 @@ export function CertificateView({
                                           value={group.ch[k]}
                                           decimals={3}
                                           step="0.001"
-                                          widthClass="w-14"
+                                          widthClass="w-[46px]"
                                           ariaLabel={`${k.toUpperCase()} ${group.heat}`}
                                           onCommit={(next) =>
                                             handleUpdateChemOverride(globalGroupIdx, k, next)

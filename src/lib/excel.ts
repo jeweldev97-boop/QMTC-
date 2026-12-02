@@ -651,7 +651,8 @@ export function buildCertificateHtmlDocument(params: {
 
   <div class="sub-bar">
     <span>Tensile, Bend, Re-Bend &amp; Chemical Composition Test Results of Ribbed Bars</span>
-    <span>Frog Mark: GPH / ${escapeHtml(grade)}${diametersText ? ` ${escapeHtml(diametersText)}` : ''}</span>
+    <span class="frog-center">Frog Mark: GPH / ${escapeHtml(grade)}${diametersText ? ` ${escapeHtml(diametersText)}` : ''}</span>
+    <span></span>
   </div>
 
   <table class="main-table">
@@ -758,7 +759,8 @@ export function buildCertificateHtmlDocument(params: {
   .meta-row{display:flex;justify-content:space-between;gap:16px;font-size:10.5px;margin-bottom:4px;font-weight:600}
   .compact .meta-row{font-size:9.5px;margin-bottom:2px}
   .meta-right{text-align:right}
-  .sub-bar{display:flex;justify-content:space-between;font-size:10.5px;font-weight:700;margin-bottom:3px}
+  .sub-bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;font-size:10.5px;font-weight:700;margin-bottom:3px}
+  .sub-bar .frog-center{text-align:center;white-space:nowrap}
   .compact .sub-bar{font-size:9.5px;margin-bottom:2px}
   table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
   .main-table{font-size:9px}
@@ -794,7 +796,7 @@ export function buildCertificateHtmlDocument(params: {
   .footer-note{margin-top:8px;text-align:center;font-size:9.5px;color:#475569}
   .page-cont{margin-top:10px;text-align:right;font-size:10px;font-weight:600;color:#475569}
   .np{padding:7px 14px;background:#1d4ed8;color:#fff;border:0;border-radius:6px;cursor:pointer;margin-bottom:10px;font:inherit}
-  @page{size:A4 landscape;margin:5mm 6mm}
+  @page{size:A4 landscape;margin:4mm 4.5mm}
   @media print{
     body{margin:0}
     .np{display:none}

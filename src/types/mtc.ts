@@ -317,6 +317,8 @@ export interface ReportSampleOverride {
 }
 
 export interface ReportGroupOverride {
+  heat?: string;
+  date?: string;
   samples?: Record<number, ReportSampleOverride>;
   ch?: Partial<Record<ChemKey, number | null>>;
 }

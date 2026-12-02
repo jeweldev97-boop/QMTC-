@@ -1669,7 +1669,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen flex print:block bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <Sidebar
         lang={lang}
         onToggleLanguage={() => setLang((prev) => (prev === 'en' ? 'bn' : 'en'))}
@@ -1807,7 +1807,7 @@ export default function App() {
         </header>
 
         <main
-          className={`flex-1 w-full mx-auto p-4 sm:p-6 ${
+          className={`flex-1 w-full mx-auto p-4 sm:p-6 print:p-0 print:m-0 print:max-w-none print:w-full ${
             sidebarHidden ? 'max-w-[1440px]' : 'max-w-7xl'
           }`}
         >

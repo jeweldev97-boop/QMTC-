@@ -651,10 +651,15 @@ export function applyReportGroupOverrides(
     const ov = overrides[gIdx];
     if (!ov) return group;
 
+    const nextHeat =
+      typeof ov.heat === 'string' && ov.heat.trim().length > 0 ? ov.heat.trim() : group.heat;
+    const nextDate =
+      typeof ov.date === 'string' && ov.date.trim().length > 0 ? ov.date.trim() : group.date;
+
     const nextCh: ChemValues = ov.ch ? { ...group.ch, ...ov.ch } : group.ch;
     const nextSamples = group.samples.map((s, sIdx) => {
       const sov = ov.samples?.[sIdx];
-      if (!sov && !ov.ch) return s;
+      if (!sov && !ov.ch && nextDate === group.date) return s;
 
       const massChanged = sov?.mass !== undefined;
       const ysChanged = sov?.ys !== undefined;
@@ -662,6 +667,7 @@ export function applyReportGroupOverrides(
 
       return {
         ...s,
+        date: nextDate,
         mass: sov?.mass !== undefined ? sov.mass : s.mass,
         ys: sov?.ys !== undefined && sov.ys != null ? sov.ys : s.ys,
         ts: sov?.ts !== undefined && sov.ts != null ? sov.ts : s.ts,
@@ -678,6 +684,8 @@ export function applyReportGroupOverrides(
 
     return {
       ...group,
+      heat: nextHeat,
+      date: nextDate,
       ch: nextCh,
       samples: nextSamples,
       mergeAgt: true,
