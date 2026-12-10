@@ -108,9 +108,12 @@ interface CertificateViewProps {
   onGoToSearch: () => void;
   onPreviewGenerated?: () => void;
   reportRetentionDays: number;
+  savedReports: SavedReportRecord[];
   openedSavedReport: SavedReportRecord | null;
   onClearOpenedReport: () => void;
-  onSaveReportArchive: (report: SavedReportRecord) => Promise<void>;
+  onSaveReportArchive: (
+    report: SavedReportRecord
+  ) => Promise<{ cloudSynced: boolean; error?: string }>;
   onOpenReportsArchive?: () => void;
 }
 
@@ -420,6 +423,7 @@ export function CertificateView({
   onGoToSearch,
   onPreviewGenerated,
   reportRetentionDays,
+  savedReports,
   openedSavedReport,
   onClearOpenedReport,
   onSaveReportArchive,
@@ -455,6 +459,7 @@ export function CertificateView({
   const [groupOverrides, setGroupOverrides] = useState<Record<number, ReportGroupOverride>>({});
   const [archiveSaving, setArchiveSaving] = useState<boolean>(false);
   const [lastSavedRef, setLastSavedRef] = useState<string>('');
+  const [archiveSyncWarning, setArchiveSyncWarning] = useState<string>('');
 
   // AI Vision state: LD Card
   const [ldPreview, setLdPreview] = useState('');
@@ -472,6 +477,7 @@ export function CertificateView({
   const previewRef = useRef<HTMLDivElement | null>(null);
   const partyWrapperRef = useRef<HTMLDivElement | null>(null);
   const lastHydratedReportKeyRef = useRef<string>('');
+  const sessionReportIdRef = useRef<{ refNo: string; id: string } | null>(null);
 
   useEffect(() => {
     const handleOutsideClick = (ev: MouseEvent) => {
@@ -583,6 +589,8 @@ export function CertificateView({
     setGroupOverrides({});
     setEditPreviewMode(false);
     setLastSavedRef(openedSavedReport.refNo);
+    setArchiveSyncWarning('');
+    sessionReportIdRef.current = { refNo: openedSavedReport.refNo, id: openedSavedReport.id };
     setShareFallback(null);
     setPreviewGenerated(true);
     if (openedSavedReport.grade && GRADE_NAMES.includes(openedSavedReport.grade)) {
@@ -600,6 +608,8 @@ export function CertificateView({
     setGroupOverrides({});
     setEditPreviewMode(false);
     setLastSavedRef('');
+    setArchiveSyncWarning('');
+    sessionReportIdRef.current = null;
     setShareFallback(null);
     setSlipRows([]);
     setSlipPreview('');
@@ -640,6 +650,9 @@ export function CertificateView({
   useEffect(() => {
     if (!openedSavedReport) {
       setGroupOverrides({});
+      sessionReportIdRef.current = null;
+      setLastSavedRef('');
+      setArchiveSyncWarning('');
     }
   }, [selectionSignature, openedSavedReport]);
 
@@ -1024,6 +1037,9 @@ export function CertificateView({
 
   const handleAdvanceNextRef = async () => {
     setRefManualOverride(false);
+    sessionReportIdRef.current = null;
+    setLastSavedRef('');
+    setArchiveSyncWarning('');
     if (lockedRef && lockedRef.period === mtcPeriod) {
       // Unlock so view switches immediately to the already-incremented counter
       setLockedRef(null);
@@ -1048,7 +1064,22 @@ export function CertificateView({
       reportRetentionDays > 0
         ? createdAtMs + reportRetentionDays * 86_400_000
         : 0;
-    const reportId = openedSavedReport?.id || buildReportDocId(currentRef);
+
+    let reportId = openedSavedReport?.id ?? '';
+    if (!reportId) {
+      if (sessionReportIdRef.current && sessionReportIdRef.current.refNo === currentRef) {
+        reportId = sessionReportIdRef.current.id;
+      } else {
+        const baseId = buildReportDocId(currentRef);
+        const hasCollision = savedReports.some(
+          (r) => r.id === baseId && r.plant === activePlant
+        );
+        reportId = hasCollision
+          ? `${baseId.slice(0, 118)}_${Date.now().toString(36)}`
+          : baseId;
+        sessionReportIdRef.current = { refNo: currentRef, id: reportId };
+      }
+    }
 
     const { logo: _dropLogo, ...lhWithoutLogo } = letterhead;
     const { signature: _dropLeftSig, ...leftSigWithoutImg } = leftSignatory ?? {
@@ -1109,10 +1140,27 @@ export function CertificateView({
 
     setArchiveSaving(true);
     try {
-      await onSaveReportArchive(record);
-      setLastSavedRef(currentRef);
+      const res = await onSaveReportArchive(record);
+      if (res.cloudSynced) {
+        setLastSavedRef(currentRef);
+        setArchiveSyncWarning('');
+      } else {
+        setLastSavedRef('');
+        setArchiveSyncWarning(
+          lang === 'en'
+            ? `Saved on this device only (cloud sync pending${res.error ? `: ${res.error}` : ''}).`
+            : `রিপোর্টটি শুধু এই ডিভাইসে সেভ হয়েছে, ক্লাউডে সিঙ্ক হয়নি${res.error ? ` (${res.error})` : ''}।`
+        );
+      }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       console.error('Failed to save certificate archive:', err);
+      setLastSavedRef('');
+      setArchiveSyncWarning(
+        lang === 'en'
+          ? `Could not save report to cloud (${msg}).`
+          : `ক্লাউডে রিপোর্ট সেভ করা যায়নি (${msg})।`
+      );
     } finally {
       setArchiveSaving(false);
     }
@@ -2462,10 +2510,19 @@ export function CertificateView({
                   : 'পেইজ'}
                 )
               </span>
-              {lastSavedRef && lastSavedRef === (meta.ref || autoRefNo).trim() && (
+              {lastSavedRef && lastSavedRef === (meta.ref || autoRefNo).trim() && !archiveSyncWarning && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-700">
                   <Check className="w-3 h-3" />
-                  <span>{lang === 'en' ? 'Saved to Archive' : 'আর্কাইভে সেভ হয়েছে'}</span>
+                  <span>{lang === 'en' ? 'Cloud Synced' : 'ক্লাউডে সেভ হয়েছে'}</span>
+                </span>
+              )}
+              {archiveSyncWarning && (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-300 text-[11px] font-medium text-amber-800 max-w-md truncate"
+                  title={archiveSyncWarning}
+                >
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{archiveSyncWarning}</span>
                 </span>
               )}
             </div>

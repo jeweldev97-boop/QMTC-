@@ -815,6 +815,9 @@ export async function saveCloudPlantSettings(
  * ========================================================================== */
 
 function stripUndefinedDeep<T>(value: T): T {
+  if (typeof value === 'number') {
+    return (Number.isFinite(value) ? value : null) as unknown as T;
+  }
   if (Array.isArray(value)) {
     return value.map((item) => (item === undefined ? null : stripUndefinedDeep(item))) as unknown as T;
   }
@@ -1287,7 +1290,10 @@ export function buildReportDocId(refNo: string): string {
 }
 
 function sanitizeSavedReportPayload(report: SavedReportRecord) {
-  const cleanId = buildReportDocId(report.id || report.refNo);
+  const rawId = typeof report.id === 'string' ? report.id.trim() : '';
+  const cleanId = /^[a-zA-Z0-9_\-]{1,128}$/.test(rawId)
+    ? rawId
+    : buildReportDocId(rawId || report.refNo);
   const cleanRefNo = clampText(report.refNo || cleanId, 120, cleanId);
   const cleanParty = clampString(report.party, 200, '').trim();
   const cleanDno = clampString(report.dno, 120, '').trim();
@@ -1508,10 +1514,8 @@ export async function saveCloudSavedReport(
         updatedAt: serverTimestamp(),
       });
     } else {
-      const existingData = existing.data() as Record<string, unknown>;
       await updateDoc(ref, {
         ...payload,
-        createdAt: existingData.createdAt ?? serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }

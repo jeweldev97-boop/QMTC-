@@ -1,8 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   Check,
+  Cloud,
   CloudDownload,
+  CloudOff,
   Copy,
   ExternalLink,
   FileDown,
@@ -10,6 +13,7 @@ import {
   FolderOpen,
   Info,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Search,
   Share2,
@@ -30,6 +34,10 @@ interface ReportsArchiveViewProps {
   lang: Language;
   activePlantLabel?: string;
   reports: SavedReportRecord[];
+  cloudSyncedIds: Set<string>;
+  cloudLoaded: boolean;
+  syncingPending: boolean;
+  syncError: string;
   reportRetentionDays: number;
   isAdmin: boolean;
   letterhead: Letterhead;
@@ -38,6 +46,7 @@ interface ReportsArchiveViewProps {
   loadingCloud: boolean;
   allCloudLoaded: boolean;
   onLoadAllCloudReports: () => Promise<void>;
+  onSyncPendingReports: () => Promise<void>;
   onOpenReport: (report: SavedReportRecord) => void;
   onDeleteReport: (report: SavedReportRecord) => Promise<void>;
   onGoToBuilder: () => void;
@@ -62,6 +71,10 @@ export function ReportsArchiveView({
   lang,
   activePlantLabel,
   reports,
+  cloudSyncedIds,
+  cloudLoaded,
+  syncingPending,
+  syncError,
   reportRetentionDays,
   isAdmin,
   letterhead,
@@ -70,6 +83,7 @@ export function ReportsArchiveView({
   loadingCloud,
   allCloudLoaded,
   onLoadAllCloudReports,
+  onSyncPendingReports,
   onOpenReport,
   onDeleteReport,
   onGoToBuilder,
@@ -89,6 +103,11 @@ export function ReportsArchiveView({
     text: string;
     copied: boolean;
   } | null>(null);
+
+  const pendingLocalCount = useMemo(
+    () => (cloudLoaded ? reports.filter((r) => !cloudSyncedIds.has(r.id)).length : 0),
+    [cloudLoaded, reports, cloudSyncedIds]
+  );
 
   const filteredReports = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -281,6 +300,54 @@ export function ReportsArchiveView({
           {retentionBadgeText}
         </span>
       </div>
+
+      {/* Pending Local-to-Cloud Sync Banner */}
+      {(pendingLocalCount > 0 || Boolean(syncError)) && (
+        <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-start gap-2.5 text-amber-950 dark:text-amber-100 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-semibold">
+                {pendingLocalCount > 0
+                  ? lang === 'en'
+                    ? `${pendingLocalCount} report${pendingLocalCount > 1 ? 's' : ''} saved on this device only (pending cloud sync)`
+                    : `এই ডিভাইসে ${pendingLocalCount}টি রিপোর্ট এখনো ক্লাউডে সিঙ্ক হয়নি`
+                  : lang === 'en'
+                  ? 'Cloud report sync warning'
+                  : 'ক্লাউড সিঙ্ক সতর্কতা'}
+              </div>
+              <p className="text-amber-900/90 dark:text-amber-200/90 break-words">
+                {syncError
+                  ? syncError
+                  : lang === 'en'
+                  ? 'Click Sync Now to upload local reports to Cloud so all devices see the exact same archive.'
+                  : 'পিসি ও মোবাইল সব ডিভাইসে একই রিপোর্ট দেখতে এখনই "ক্লাউডে সিঙ্ক করুন" বাটনে ক্লিক করুন।'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={syncingPending}
+            onClick={() => void onSyncPendingReports()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-semibold shrink-0 transition-colors"
+          >
+            {syncingPending ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {syncingPending
+                ? lang === 'en'
+                  ? 'Syncing…'
+                  : 'সিঙ্ক হচ্ছে…'
+                : lang === 'en'
+                ? 'Sync Now'
+                : 'ক্লাউডে সিঙ্ক করুন'}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Search & Filters Card */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
@@ -530,6 +597,18 @@ export function ReportsArchiveView({
                         {formatDateDisplay(report.ddate)}
                       </span>
                     )}
+                    {cloudLoaded &&
+                      (cloudSyncedIds.has(report.id) ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                          <Cloud className="w-3 h-3" />
+                          <span>{lang === 'en' ? 'Cloud' : 'ক্লাউড'}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                          <CloudOff className="w-3 h-3" />
+                          <span>{lang === 'en' ? 'Local Only' : 'শুধু এই ডিভাইসে'}</span>
+                        </span>
+                      ))}
                   </div>
 
                   <div className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">

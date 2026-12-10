@@ -16,6 +16,7 @@ import { useAuth } from './contexts/AuthContext';
 import { DEFAULT_CALC_CONFIG, buildHeatsFromDays } from './data/standards';
 import { DEMO_SAMPLE_DATES, stripDemoSampleRows } from './lib/excel';
 import {
+  buildReportDocId,
   deleteCloudPlantDays,
   deleteCloudPlantResults,
   deleteCloudSavedReport,
@@ -228,6 +229,10 @@ export default function App() {
   const [openedSavedReport, setOpenedSavedReport] = useState<SavedReportRecord | null>(null);
   const [loadingCloudReports, setLoadingCloudReports] = useState(false);
   const [allCloudReportsLoaded, setAllCloudReportsLoaded] = useState(false);
+  const [cloudSyncedReportIds, setCloudSyncedReportIds] = useState<Set<string>>(() => new Set());
+  const [reportsCloudLoaded, setReportsCloudLoaded] = useState(false);
+  const [syncingPendingReports, setSyncingPendingReports] = useState(false);
+  const [reportsSyncError, setReportsSyncError] = useState('');
   const [grade, setGrade] = useState('B420DWR');
   const [selectedHeats, setSelectedHeats] = useState<Set<string>>(() => new Set());
   const [selectedHeatDias, setSelectedHeatDias] = useState<Map<string, number[]>>(
@@ -436,6 +441,9 @@ export default function App() {
       setRetentionCutoff(cutoff);
       setSavedReports(reports);
       setAllCloudReportsLoaded(false);
+      setCloudSyncedReportIds(new Set());
+      setReportsCloudLoaded(false);
+      setReportsSyncError('');
     },
     []
   );
@@ -572,6 +580,11 @@ export default function App() {
     plant1: false,
     plant2: false,
   });
+  const reportsBackfilledRef = useRef<Record<PlantId, boolean>>({
+    plant1: false,
+    plant2: false,
+  });
+  const syncingReportsRef = useRef(false);
   const purgedReportsRunRef = useRef<string>('');
 
   useEffect(() => {
@@ -942,28 +955,152 @@ export default function App() {
     return () => unsub();
   }, [loading, authStatus, refCountersPlant]);
 
+  const extractReadableSyncError = useCallback((err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err ?? '');
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        return parsed.error.trim();
+      }
+    } catch {
+      // Plain error message
+    }
+    return raw || 'Cloud sync failed';
+  }, []);
+
+  const syncLocalReportsToCloud = useCallback(
+    async (targetPlant: PlantId, knownCloudReports?: SavedReportRecord[]) => {
+      if (authStatus !== 'authorized' || syncingReportsRef.current) return;
+      syncingReportsRef.current = true;
+      setSyncingPendingReports(true);
+      try {
+        const localReports = await loadAllSavedReports(targetPlant);
+        const cloudList =
+          knownCloudReports && knownCloudReports.length < 250
+            ? knownCloudReports
+            : await fetchAllCloudSavedReports(targetPlant);
+
+        const cloudIdSet = new Set(cloudList.map((r) => r.id));
+        const cloudRefById = new Map(cloudList.map((r) => [r.id, r.refNo]));
+
+        // Clean up legacy local duplicates caused by double-hashed doc IDs
+        const legacyDupIds: string[] = [];
+        for (const r of localReports) {
+          if (!cloudIdSet.has(r.id)) {
+            const legacyDoubleId = buildReportDocId(r.id);
+            if (cloudIdSet.has(legacyDoubleId) && cloudRefById.get(legacyDoubleId) === r.refNo) {
+              legacyDupIds.push(r.id);
+            }
+          }
+        }
+        if (legacyDupIds.length > 0) {
+          const dupSet = new Set(legacyDupIds);
+          await deleteSavedReportsBatch(legacyDupIds, targetPlant);
+          if (targetPlant === effectivePlantRef.current) {
+            setSavedReports((prev) => prev.filter((r) => !dupSet.has(r.id)));
+          }
+        }
+
+        const dupSet = new Set(legacyDupIds);
+        const retDays = reportRetentionDaysRef.current;
+        const expiryCutoffMs =
+          isAdminRef.current && retDays > 0 ? Date.now() - retDays * 86_400_000 : 0;
+
+        const pendingLocal = localReports.filter(
+          (r) =>
+            !cloudIdSet.has(r.id) &&
+            !dupSet.has(r.id) &&
+            (expiryCutoffMs <= 0 || r.createdAtMs >= expiryCutoffMs)
+        );
+
+        let lastError = '';
+        for (const rep of pendingLocal) {
+          try {
+            const synced = await saveCloudSavedReport(targetPlant, rep);
+            cloudIdSet.add(synced.id);
+            if (synced.id !== rep.id) {
+              await deleteSavedReportsBatch([rep.id], targetPlant);
+              await saveSavedReportLocal(synced);
+              if (targetPlant === effectivePlantRef.current) {
+                setSavedReports((prev) => {
+                  const filtered = prev.filter((r) => r.id !== rep.id && r.id !== synced.id);
+                  return [synced, ...filtered].sort((a, b) => b.createdAtMs - a.createdAtMs);
+                });
+              }
+            }
+          } catch (err) {
+            lastError = extractReadableSyncError(err);
+            console.error(`Saved report backfill failed (${rep.refNo}):`, err);
+          }
+        }
+
+        if (targetPlant === effectivePlantRef.current) {
+          setCloudSyncedReportIds(new Set(cloudIdSet));
+          setReportsCloudLoaded(true);
+          setReportsSyncError(lastError);
+        }
+      } catch (err) {
+        const msg = extractReadableSyncError(err);
+        console.error(`Saved reports (${targetPlant}) backfill error:`, err);
+        if (targetPlant === effectivePlantRef.current) {
+          setReportsSyncError(msg);
+        }
+      } finally {
+        syncingReportsRef.current = false;
+        setSyncingPendingReports(false);
+      }
+    },
+    [authStatus, extractReadableSyncError]
+  );
+
   // 4D. Saved MTC Reports Archive Realtime Sync (/plants/{plant}/reports)
   useEffect(() => {
     if (loading || authStatus !== 'authorized') return;
     const subscribedPlant = effectivePlant;
+    reportsBackfilledRef.current[subscribedPlant] = false;
+
     const unsub = subscribeSavedReports(
       subscribedPlant,
       (cloudReports) => {
         if (subscribedPlant !== effectivePlantRef.current) return;
         void saveSavedReportsBatch(cloudReports, subscribedPlant, false);
+        setCloudSyncedReportIds((prev) => {
+          const next = new Set(prev);
+          for (const r of cloudReports) next.add(r.id);
+          return next;
+        });
+        setReportsCloudLoaded(true);
         setSavedReports((prev) => {
           const byId = new Map<string, SavedReportRecord>();
           for (const r of prev) byId.set(r.id, r);
           for (const r of cloudReports) byId.set(r.id, r);
           return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
         });
+
+        if (!reportsBackfilledRef.current[subscribedPlant]) {
+          reportsBackfilledRef.current[subscribedPlant] = true;
+          void syncLocalReportsToCloud(subscribedPlant, cloudReports);
+        }
       },
       (err) => {
         console.error(`Saved reports (${subscribedPlant}) sync error:`, err);
+        if (subscribedPlant === effectivePlantRef.current) {
+          setReportsSyncError(extractReadableSyncError(err));
+        }
       }
     );
     return () => unsub();
-  }, [loading, authStatus, effectivePlant]);
+  }, [loading, authStatus, effectivePlant, syncLocalReportsToCloud, extractReadableSyncError]);
+
+  // Retry syncing pending local reports automatically when browser regains connectivity
+  useEffect(() => {
+    if (loading || authStatus !== 'authorized') return;
+    const onOnline = () => {
+      void syncLocalReportsToCloud(effectivePlantRef.current);
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [loading, authStatus, syncLocalReportsToCloud]);
 
   // 4E. Admin Auto-Purge Expired Generated Reports ONLY (Excel Common File is NEVER auto-deleted)
   useEffect(() => {
@@ -1516,23 +1653,46 @@ export default function App() {
   }, []);
 
   const handleSaveReportArchive = useCallback(
-    async (report: SavedReportRecord) => {
+    async (report: SavedReportRecord): Promise<{ cloudSynced: boolean; error?: string }> => {
       await saveSavedReportLocal(report);
       setSavedReports((prev) => {
         const filtered = prev.filter((r) => r.id !== report.id);
         return [report, ...filtered].sort((a, b) => b.createdAtMs - a.createdAtMs);
       });
       setOpenedSavedReport((prev) => (prev && prev.id === report.id ? report : prev));
-      if (authStatus === 'authorized') {
+
+      if (authStatus !== 'authorized') {
+        return { cloudSynced: false, error: 'Not signed in' };
+      }
+
+      try {
         const synced = await saveCloudSavedReport(report.plant, report);
+        if (synced.id !== report.id) {
+          await deleteSavedReportsBatch([report.id], report.plant);
+        }
         await saveSavedReportLocal(synced);
         setSavedReports((prev) => {
-          const filtered = prev.filter((r) => r.id !== synced.id);
+          const filtered = prev.filter((r) => r.id !== report.id && r.id !== synced.id);
           return [synced, ...filtered].sort((a, b) => b.createdAtMs - a.createdAtMs);
         });
+        setOpenedSavedReport((prev) =>
+          prev && (prev.id === report.id || prev.id === synced.id) ? synced : prev
+        );
+        if (report.plant === effectivePlantRef.current) {
+          setCloudSyncedReportIds((prev) => new Set(prev).add(synced.id));
+          setReportsSyncError('');
+        }
+        return { cloudSynced: true };
+      } catch (err) {
+        const msg = extractReadableSyncError(err);
+        console.error('Failed to sync report to cloud:', err);
+        if (report.plant === effectivePlantRef.current) {
+          setReportsSyncError(msg);
+        }
+        return { cloudSynced: false, error: msg };
       }
     },
-    [authStatus]
+    [authStatus, extractReadableSyncError]
   );
 
   const handleDeleteSavedReport = useCallback(
@@ -1543,6 +1703,12 @@ export default function App() {
       }
       await deleteSavedReportsBatch([report.id], report.plant);
       setSavedReports((prev) => prev.filter((r) => r.id !== report.id));
+      setCloudSyncedReportIds((prev) => {
+        if (!prev.has(report.id)) return prev;
+        const next = new Set(prev);
+        next.delete(report.id);
+        return next;
+      });
       setOpenedSavedReport((prev) => (prev && prev.id === report.id ? null : prev));
     },
     [authStatus]
@@ -1554,15 +1720,27 @@ export default function App() {
     try {
       const targetPlant = effectivePlant;
       const all = await fetchAllCloudSavedReports(targetPlant);
-      await saveSavedReportsBatch(all, targetPlant, true);
+      await saveSavedReportsBatch(all, targetPlant, false);
       if (targetPlant === effectivePlantRef.current) {
-        setSavedReports(all);
+        const cloudIds = new Set(all.map((r) => r.id));
+        setCloudSyncedReportIds(cloudIds);
+        setReportsCloudLoaded(true);
+        setSavedReports((prev) => {
+          const byId = new Map<string, SavedReportRecord>();
+          for (const r of prev) byId.set(r.id, r);
+          for (const r of all) byId.set(r.id, r);
+          return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+        });
         setAllCloudReportsLoaded(true);
       }
     } finally {
       setLoadingCloudReports(false);
     }
   }, [authStatus, effectivePlant, loadingCloudReports]);
+
+  const handleSyncPendingReports = useCallback(async () => {
+    await syncLocalReportsToCloud(effectivePlant);
+  }, [effectivePlant, syncLocalReportsToCloud]);
 
   const handleOpenSavedReport = useCallback(
     (report: SavedReportRecord) => {
@@ -1885,6 +2063,7 @@ export default function App() {
                 if (autoHideSidebar) setSidebarHidden(true);
               }}
               reportRetentionDays={reportRetentionDays}
+              savedReports={savedReports}
               openedSavedReport={openedSavedReport}
               onClearOpenedReport={() => setOpenedSavedReport(null)}
               onSaveReportArchive={handleSaveReportArchive}
@@ -1897,6 +2076,10 @@ export default function App() {
               lang={lang}
               activePlantLabel={activePlantLabel}
               reports={savedReports}
+              cloudSyncedIds={cloudSyncedReportIds}
+              cloudLoaded={reportsCloudLoaded}
+              syncingPending={syncingPendingReports}
+              syncError={reportsSyncError}
               reportRetentionDays={reportRetentionDays}
               isAdmin={isAdmin}
               letterhead={letterhead}
@@ -1905,6 +2088,7 @@ export default function App() {
               loadingCloud={loadingCloudReports}
               allCloudLoaded={allCloudReportsLoaded}
               onLoadAllCloudReports={handleLoadAllCloudReports}
+              onSyncPendingReports={handleSyncPendingReports}
               onOpenReport={handleOpenSavedReport}
               onDeleteReport={handleDeleteSavedReport}
               onGoToBuilder={() => navigate('report')}
