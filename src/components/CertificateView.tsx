@@ -860,9 +860,17 @@ export function CertificateView({
           mimeType: prepared.mimeType,
         }),
       });
-      const data = (await response.json()) as LdCardExtract & { error?: string };
-      if (!response.ok) {
-        throw new Error(data.error || 'Could not analyze LD Card photo.');
+      const rawBody = await response.text();
+      let data: (LdCardExtract & { error?: string }) | null = null;
+      try {
+        data = JSON.parse(rawBody) as LdCardExtract & { error?: string };
+      } catch {
+        throw new Error(
+          `Server error (HTTP ${response.status}): ${rawBody.slice(0, 120) || 'Invalid server response'}`
+        );
+      }
+      if (!response.ok || !data) {
+        throw new Error(data?.error || 'Could not analyze LD Card photo.');
       }
 
       const cleanedParty = stripLeadingSapCode(data.partyName || '');
@@ -924,9 +932,17 @@ export function CertificateView({
           mimeType: prepared.mimeType,
         }),
       });
-      const data = (await response.json()) as HeatSlipExtract & { error?: string };
-      if (!response.ok) {
-        throw new Error(data.error || 'Could not analyze Acknowledgement Slip.');
+      const rawBody = await response.text();
+      let data: (HeatSlipExtract & { error?: string }) | null = null;
+      try {
+        data = JSON.parse(rawBody) as HeatSlipExtract & { error?: string };
+      } catch {
+        throw new Error(
+          `Server error (HTTP ${response.status}): ${rawBody.slice(0, 120) || 'Invalid server response'}`
+        );
+      }
+      if (!response.ok || !data) {
+        throw new Error(data?.error || 'Could not analyze Acknowledgement Slip.');
       }
 
       const rawItems = Array.isArray(data.items) ? data.items : [];

@@ -8,7 +8,7 @@ import {
   processHeatSlipRequest,
   processLdCardRequest,
   verifyFirebaseBearerToken,
-} from './api/_lib/geminiVision';
+} from './api/_lib/geminiVision.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

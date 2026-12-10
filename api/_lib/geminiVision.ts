@@ -12,7 +12,8 @@ let cachedProjectId: string | null = null;
 let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 
 function getFirebaseProjectId(): string {
-  const fromEnv = process.env.FIREBASE_PROJECT_ID?.trim();
+  const fromEnv =
+    process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim();
   if (fromEnv) return fromEnv;
   if (cachedProjectId) return cachedProjectId;
 
@@ -33,7 +34,7 @@ function getFirebaseProjectId(): string {
       // try next candidate
     }
   }
-  return '';
+  return 'qmtc-82581';
 }
 
 async function fetchGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
@@ -233,18 +234,34 @@ async function generateVisionJson(
     const response = await invoke(primaryModel);
     return (response.text ?? '{}').trim();
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    const isModelNotFound =
+    const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    const shouldFallback =
       message.includes('404') ||
-      message.toLowerCase().includes('not found') ||
-      message.toLowerCase().includes('not_found');
+      message.includes('400') ||
+      message.includes('not found') ||
+      message.includes('not_found') ||
+      message.includes('invalid') ||
+      message.includes('unsupported') ||
+      message.includes('model');
 
-    if (isModelNotFound && primaryModel === 'gemini-4-hydrogen') {
+    if (shouldFallback && primaryModel === 'gemini-4-hydrogen') {
       const fallbackResponse = await invoke('gemini-2.5-flash');
       return (fallbackResponse.text ?? '{}').trim();
     }
     throw err;
   }
+}
+
+function formatVisionError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const lower = raw.toLowerCase();
+  if (lower.includes('api key') || lower.includes('api_key_invalid') || lower.includes('permission_denied')) {
+    return 'Invalid GEMINI_API_KEY configured on server. Check Vercel Environment Variables.';
+  }
+  if (lower.includes('429') || lower.includes('quota') || lower.includes('resource_exhausted')) {
+    return 'Gemini API quota exceeded. Please wait a moment and try again.';
+  }
+  return fallback;
 }
 
 export async function processLdCardRequest(body: unknown): Promise<{
@@ -326,8 +343,10 @@ export async function processLdCardRequest(body: unknown): Promise<{
     return {
       status: 500,
       payload: {
-        error:
-          'Could not read the LD Card image. Please verify the photo clarity or enter details manually.',
+        error: formatVisionError(
+          err,
+          'Could not read the LD Card image. Please verify the photo clarity or enter details manually.'
+        ),
       },
     };
   }
@@ -445,7 +464,10 @@ export async function processHeatSlipRequest(body: unknown): Promise<{
     return {
       status: 500,
       payload: {
-        error: 'Could not read the Acknowledgement Slip image. Please enter Heat No. manually.',
+        error: formatVisionError(
+          err,
+          'Could not read the Acknowledgement Slip image. Please enter Heat No. manually.'
+        ),
       },
     };
   }
