@@ -366,6 +366,39 @@ export function ReportsArchiveView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={syncingPending}
+              onClick={async () => {
+                setActionMsg('');
+                await onSyncPendingReports();
+                setActionMsg(
+                  lang === 'en'
+                    ? 'Cloud sync checked. All available reports are up to date.'
+                    : 'ক্লাউড সিঙ্ক সম্পন্ন হয়েছে। সব রিপোর্ট আপডেট করা হয়েছে।'
+                );
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors disabled:opacity-50 ${
+                pendingLocalCount > 0
+                  ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              {syncingPending ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {syncingPending
+                  ? lang === 'en'
+                    ? 'Syncing…'
+                    : 'সিঙ্ক হচ্ছে…'
+                  : lang === 'en'
+                  ? `Sync Cloud${pendingLocalCount > 0 ? ` (${pendingLocalCount})` : ''}`
+                  : `ক্লাউডে সিঙ্ক করুন${pendingLocalCount > 0 ? ` (${pendingLocalCount})` : ''}`}
+              </span>
+            </button>
             {!allCloudLoaded && (
               <button
                 type="button"
