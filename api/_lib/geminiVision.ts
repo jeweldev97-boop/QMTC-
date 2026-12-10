@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -202,6 +202,57 @@ function normalizeGrade(raw: string): string {
   return '';
 }
 
+function stripMarkdownCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
+function parseVisionJson<T>(rawText: string): T {
+  const cleaned = stripMarkdownCodeFences(rawText);
+  return JSON.parse(cleaned) as T;
+}
+
+function isRetryableVisionError(err: unknown): boolean {
+  const raw = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  const status = typeof (err as { status?: unknown })?.status === 'number'
+    ? (err as { status: number }).status
+    : undefined;
+  return (
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    raw.includes('503') ||
+    raw.includes('502') ||
+    raw.includes('504') ||
+    raw.includes('unavailable') ||
+    raw.includes('high demand') ||
+    raw.includes('overloaded') ||
+    raw.includes('timeout') ||
+    raw.includes('aborted') ||
+    raw.includes('fetch failed')
+  );
+}
+
+function shouldFallbackModel(err: unknown): boolean {
+  if (isRetryableVisionError(err)) return true;
+  const raw = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  const status = typeof (err as { status?: unknown })?.status === 'number'
+    ? (err as { status: number }).status
+    : undefined;
+  return (
+    status === 400 ||
+    status === 404 ||
+    raw.includes('404') ||
+    raw.includes('400') ||
+    raw.includes('not found') ||
+    raw.includes('not_found') ||
+    raw.includes('unsupported')
+  );
+}
+
 async function generateVisionJson(
   ai: GoogleGenAI,
   imageBase64: string,
@@ -209,59 +260,128 @@ async function generateVisionJson(
   prompt: string,
   responseSchema: Record<string, unknown>
 ): Promise<string> {
-  const primaryModel = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
-  const invoke = (model: string) =>
-    ai.models.generateContent({
-      model,
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType,
-              data: imageBase64,
-            },
-          },
-          { text: prompt },
-        ],
-      },
-      config: {
+  const envModel = process.env.GEMINI_MODEL?.trim();
+  const candidateModels = Array.from(
+    new Set(
+      [
+        envModel && envModel !== 'gemini-2.5-flash' ? envModel : null,
+        'gemini-3.5-flash-lite',
+        'gemini-4-hydrogen',
+      ].filter((m): m is string => Boolean(m))
+    )
+  );
+
+  const invokeWithTimeout = async (model: string, timeoutMs: number): Promise<string> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('Gemini request timed out')), timeoutMs);
+    try {
+      const config: Record<string, unknown> = {
         responseMimeType: 'application/json',
         responseSchema,
-      },
-    });
+        abortSignal: controller.signal,
+      };
+      if (model === 'gemini-4-hydrogen') {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+      }
 
-  try {
-    const response = await invoke(primaryModel);
-    return (response.text ?? '{}').trim();
-  } catch (err) {
-    const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
-    const shouldFallback =
-      message.includes('404') ||
-      message.includes('400') ||
-      message.includes('not found') ||
-      message.includes('not_found') ||
-      message.includes('invalid') ||
-      message.includes('unsupported') ||
-      message.includes('model');
+      const response = await ai.models.generateContent({
+        model,
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType,
+                data: imageBase64,
+              },
+            },
+            { text: prompt },
+          ],
+        },
+        config,
+      });
 
-    if (shouldFallback && primaryModel === 'gemini-4-hydrogen') {
-      const fallbackResponse = await invoke('gemini-2.5-flash');
-      return (fallbackResponse.text ?? '{}').trim();
+      const text = (response.text ?? '').trim();
+      if (!text) {
+        const finishReason = response.candidates?.[0]?.finishReason;
+        throw new Error(
+          finishReason
+            ? `Empty AI Vision response (finishReason: ${finishReason}).`
+            : 'Empty AI Vision response.'
+        );
+      }
+      return text;
+    } finally {
+      clearTimeout(timer);
     }
-    throw err;
+  };
+
+  let lastErr: unknown;
+  for (let i = 0; i < candidateModels.length; i++) {
+    const model = candidateModels[i];
+    const maxAttempts = i === 0 ? 2 : 1;
+    const timeoutMs = i === 0 ? 11000 : 12000;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await invokeWithTimeout(model, timeoutMs);
+      } catch (err) {
+        lastErr = err;
+        if (attempt < maxAttempts && isRetryableVisionError(err)) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          continue;
+        }
+        break;
+      }
+    }
+
+    if (!shouldFallbackModel(lastErr)) {
+      throw lastErr;
+    }
   }
+
+  throw lastErr;
+}
+
+function sanitizeErrorDetail(raw: string): string {
+  return raw
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function formatVisionError(err: unknown, fallback: string): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const raw = sanitizeErrorDetail(err instanceof Error ? err.message : String(err ?? ''));
   const lower = raw.toLowerCase();
-  if (lower.includes('api key') || lower.includes('api_key_invalid') || lower.includes('permission_denied')) {
+  if (
+    lower.includes('api key') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('401') ||
+    lower.includes('403')
+  ) {
     return 'Invalid GEMINI_API_KEY configured on server. Check Vercel Environment Variables.';
   }
   if (lower.includes('429') || lower.includes('quota') || lower.includes('resource_exhausted')) {
     return 'Gemini API quota exceeded. Please wait a moment and try again.';
   }
-  return fallback;
+  if (
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('aborted')
+  ) {
+    return 'AI Vision service is temporarily busy. Please wait a few seconds and try again.';
+  }
+  if (lower.includes('404') || lower.includes('not_found') || lower.includes('not found')) {
+    return 'Configured AI Vision model is currently unavailable. Please try again later.';
+  }
+  if (lower.includes('json') || lower.includes('unexpected token') || lower.includes('empty ai vision')) {
+    return fallback;
+  }
+  return raw ? `${fallback} (${raw.slice(0, 140)})` : fallback;
 }
 
 export async function processLdCardRequest(body: unknown): Promise<{
@@ -312,7 +432,7 @@ export async function processLdCardRequest(body: unknown): Promise<{
       }
     );
 
-    const parsed = JSON.parse(rawText) as {
+    const parsed = parseVisionJson<{
       partyName?: string;
       deliveryAddress?: string;
       deliveryNo?: string;
@@ -321,7 +441,7 @@ export async function processLdCardRequest(body: unknown): Promise<{
       grade?: string;
       diameters?: number[];
       ldCardNo?: string;
-    };
+    }>(rawText);
 
     return {
       status: 200,
@@ -411,7 +531,7 @@ export async function processHeatSlipRequest(body: unknown): Promise<{
       }
     );
 
-    const parsed = JSON.parse(rawText) as {
+    const parsed = parseVisionJson<{
       items?: Array<{
         sl?: number;
         heatNo?: string;
@@ -427,7 +547,7 @@ export async function processHeatSlipRequest(body: unknown): Promise<{
       trailerNo?: string;
       customerName?: string;
       deliveryAddress?: string;
-    };
+    }>(rawText);
 
     const items = (Array.isArray(parsed.items) ? parsed.items : [])
       .map((item, idx) => ({
